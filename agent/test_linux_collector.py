@@ -130,10 +130,6 @@ class TestHwmonFallback:
         assert _read_hwmon_cpu_temp(str(tmp_path)) is None
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 class TestAcpitzIsLastResort:
     def _hw(self, root, name, milli):
         root.mkdir(exist_ok=True)
@@ -156,4 +152,22 @@ class TestAcpitzIsLastResort:
         th = tmp_path / "th"; th.mkdir(); _write_zone(th, 0, "cpu-thermal", 45000)
         self._hw(tmp_path / "hw", "k10temp", 50000)
         assert _resolve_cpu_temp(str(th), str(tmp_path / "hw")) == 45.0
+
+    def test_malformed_vendor_zone_stays_unknown_despite_hwmon_and_acpitz(self, tmp_path):
+        from collectors.linux import _resolve_cpu_temp
+        th = tmp_path / "th"; th.mkdir()
+        _write_zone(th, 0, "cpu-thermal", 45000)
+        (th / "thermal_zone0" / "temp").write_text("garbage\n")
+        _write_zone(th, 1, "acpitz", 56000)
+        self._hw(tmp_path / "hw", "k10temp", 50000)
+        assert _resolve_cpu_temp(str(th), str(tmp_path / "hw")) is None
+
+    def test_pure_amd_no_zones_uses_hwmon(self, tmp_path):
+        from collectors.linux import _resolve_cpu_temp
+        self._hw(tmp_path / "hw", "k10temp", 50000)
+        assert _resolve_cpu_temp(str(tmp_path / "none"), str(tmp_path / "hw")) == 50.0
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
 

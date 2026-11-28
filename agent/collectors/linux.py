@@ -115,11 +115,12 @@ def _read_cpu_temp(root: str = DEFAULT_THERMAL_SYSFS_ROOT) -> float | None:
 
 
 DEFAULT_HWMON_SYSFS_ROOT = "/sys/class/hwmon"
+GENERIC_ZONE_TYPE = "acpitz"
 
 # hwmon chip names that report the CPU package temperature, in preference order.
 # AMD CPUs/APUs commonly expose temperature only here (k10temp), not as a
-# thermal zone, so this is used solely when no thermal zone resolves.
-GENERIC_ZONE_TYPE = "acpitz"
+# thermal zone, so this is used when no vendor thermal zone exists (before the
+# generic acpitz zone, see _resolve_cpu_temp).
 _HWMON_CPU_CHIPS = ["k10temp", "coretemp", "zenpower"]
 
 
