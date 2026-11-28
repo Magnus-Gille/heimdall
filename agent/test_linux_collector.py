@@ -132,3 +132,28 @@ class TestHwmonFallback:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class TestAcpitzIsLastResort:
+    def _hw(self, root, name, milli):
+        root.mkdir(exist_ok=True)
+        d = root / "hwmon3"; d.mkdir()
+        (d / "name").write_text(name + "\n"); (d / "temp1_input").write_text(f"{milli}\n")
+
+    def test_k10temp_beats_acpitz(self, tmp_path):
+        from collectors.linux import _resolve_cpu_temp
+        th = tmp_path / "th"; th.mkdir(); _write_zone(th, 0, "acpitz", 56000)
+        self._hw(tmp_path / "hw", "k10temp", 50000)
+        assert _resolve_cpu_temp(str(th), str(tmp_path / "hw")) == 50.0
+
+    def test_acpitz_used_when_no_hwmon(self, tmp_path):
+        from collectors.linux import _resolve_cpu_temp
+        th = tmp_path / "th"; th.mkdir(); _write_zone(th, 0, "acpitz", 56000)
+        assert _resolve_cpu_temp(str(th), str(tmp_path / "none")) == 56.0
+
+    def test_vendor_zone_beats_hwmon(self, tmp_path):
+        from collectors.linux import _resolve_cpu_temp
+        th = tmp_path / "th"; th.mkdir(); _write_zone(th, 0, "cpu-thermal", 45000)
+        self._hw(tmp_path / "hw", "k10temp", 50000)
+        assert _resolve_cpu_temp(str(th), str(tmp_path / "hw")) == 45.0
+

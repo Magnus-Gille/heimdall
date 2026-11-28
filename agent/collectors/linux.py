@@ -119,6 +119,7 @@ DEFAULT_HWMON_SYSFS_ROOT = "/sys/class/hwmon"
 # hwmon chip names that report the CPU package temperature, in preference order.
 # AMD CPUs/APUs commonly expose temperature only here (k10temp), not as a
 # thermal zone, so this is used solely when no thermal zone resolves.
+GENERIC_ZONE_TYPE = "acpitz"
 _HWMON_CPU_CHIPS = ["k10temp", "coretemp", "zenpower"]
 
 
@@ -167,6 +168,24 @@ def _detect_pi_platform() -> str | None:
     return None
 
 
+def _resolve_cpu_temp(thermal_root: str = DEFAULT_THERMAL_SYSFS_ROOT,
+                      hwmon_root: str = DEFAULT_HWMON_SYSFS_ROOT) -> float | None:
+    """CPU temp: vendor thermal zone, else hwmon CPU chip, else generic acpitz.
+
+    A real hwmon CPU sensor (AMD k10temp, e.g. the M5) must beat the generic
+    ACPI zone. A matched-but-unreadable vendor zone stays unknown rather than
+    swapping to a different sensor.
+    """
+    zones = _list_thermal_zones(thermal_root)
+    vendor_types = [t for t in CPU_TEMP_ZONE_TYPES if t != GENERIC_ZONE_TYPE]
+    temp = _select_cpu_temp(zones, vendor_types)
+    if temp is None and not any(z["type"] in vendor_types for z in zones):
+        temp = _read_hwmon_cpu_temp(hwmon_root)
+        if temp is None:
+            temp = _select_cpu_temp(zones, [GENERIC_ZONE_TYPE])
+    return temp
+
+
 def collect() -> dict:
     """Collect Linux system metrics."""
     payload = base_metrics()
@@ -177,12 +196,7 @@ def collect() -> dict:
     payload["platform"] = pi_label if pi_label else "linux"
 
     # CPU temperature (best-effort)
-    zones = _list_thermal_zones()
-    temp = _select_cpu_temp(zones)
-    # hwmon only when no thermal zone of a CPU type exists at all (AMD hosts);
-    # a matched-but-unreadable zone stays unknown rather than swapping sensors.
-    if temp is None and not any(z["type"] in CPU_TEMP_ZONE_TYPES for z in zones):
-        temp = _read_hwmon_cpu_temp()
+    temp = _resolve_cpu_temp()
     if temp is not None:
         payload["temp_cpu_c"] = temp
 
