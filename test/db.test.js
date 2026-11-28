@@ -634,3 +634,29 @@ describe('getLatestTimerRun', () => {
     db.close();
   });
 });
+
+describe('getMetricHistoryWithRollup — 30-day seam', () => {
+  it('has no gap between rollups and un-rolled raw rows, and buckets raw hourly', () => {
+    const db = tmpDb();
+    const H = 3600 * 1000;
+    const now = Date.now();
+    const iso = (ms) => new Date(ms).toISOString();
+    const floorH = (ms) => Math.floor(ms / H) * H;
+    // Rollups for days 20..8 ago, raw (never rolled up yet) from 8 days ago on.
+    for (let h = 20 * 24; h > 8 * 24; h--) {
+      db.prepare("INSERT INTO metrics_rollup (period,bucket,host,metric,min_value,max_value,avg_value,sample_count,unit) VALUES ('hourly',?,?,?,1,1,1,1,'percent')")
+        .run(iso(floorH(now - h * H)).replace(/\.\d+Z$/, 'Z'), 'nas', 'cpu_pct');
+    }
+    const rows = [];
+    for (let m = 8 * 24 * 60; m >= 0; m -= 5) rows.push({ timestamp: iso(now - m * 60000), host: 'nas', metric: 'cpu_pct', value: 5, unit: 'percent' });
+    insertMetrics(db, rows);
+    const out = getMetricHistoryWithRollup(db, 'nas', 'cpu_pct', iso(now - 30 * 24 * H), iso(now));
+    const ts = out.map((r) => Date.parse(r.timestamp));
+    // Strictly ordered, and no step bigger than ~1h + epsilon anywhere (no hole at the 7d mark).
+    for (let i = 1; i < ts.length; i++) assert.ok(ts[i] > ts[i - 1]);
+    const maxGap = Math.max(...ts.slice(1).map((t, i) => t - ts[i]));
+    assert.ok(maxGap <= H + 1000, `gap ${maxGap}`);
+    assert.ok(out.length < 20 * 24 + 8 * 24 + 5, 'raw tail is hourly, not 5-minute');
+    db.close();
+  });
+});

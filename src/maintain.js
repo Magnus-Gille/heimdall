@@ -7,7 +7,10 @@ function run() {
   const now = new Date().toISOString();
   console.log(`[${now}] Starting daily maintenance`);
 
-  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+  // Hour-aligned so an hourly bucket is never rolled up from a partial hour and
+  // later overwritten by the remainder on the next day's run.
+  const HOUR_MS = 3600 * 1000;
+  const sevenDaysAgo = new Date(Math.floor((Date.now() - 7 * 24 * HOUR_MS) / HOUR_MS) * HOUR_MS).toISOString();
   const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
   const oneYearAgo = new Date(Date.now() - 365 * 24 * 3600 * 1000).toISOString();
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();

@@ -114,6 +114,37 @@ def _read_cpu_temp(root: str = DEFAULT_THERMAL_SYSFS_ROOT) -> float | None:
     return _select_cpu_temp(_list_thermal_zones(root))
 
 
+DEFAULT_HWMON_SYSFS_ROOT = "/sys/class/hwmon"
+
+# hwmon chip names that report the CPU package temperature, in preference order.
+# AMD CPUs/APUs commonly expose temperature only here (k10temp), not as a
+# thermal zone, so this is used solely when no thermal zone resolves.
+_HWMON_CPU_CHIPS = ["k10temp", "coretemp", "zenpower"]
+
+
+def _read_hwmon_cpu_temp(root: str = DEFAULT_HWMON_SYSFS_ROOT) -> float | None:
+    """Return CPU temp in °C from hwmon (temp1_input of a known CPU chip) or None."""
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return None
+    found = {}
+    for entry in entries:
+        try:
+            with open(os.path.join(root, entry, "name")) as fh:
+                name = fh.read().strip()
+            if name not in _HWMON_CPU_CHIPS or name in found:
+                continue
+            with open(os.path.join(root, entry, "temp1_input")) as fh:
+                found[name] = round(int(fh.read().strip()) / 1000.0, 1)
+        except (OSError, ValueError):
+            continue
+    for chip in _HWMON_CPU_CHIPS:
+        if chip in found:
+            return found[chip]
+    return None
+
+
 def _detect_pi_platform() -> str | None:
     """
     Detect Raspberry Pi variant from the device-tree model string.
@@ -146,7 +177,12 @@ def collect() -> dict:
     payload["platform"] = pi_label if pi_label else "linux"
 
     # CPU temperature (best-effort)
-    temp = _read_cpu_temp()
+    zones = _list_thermal_zones()
+    temp = _select_cpu_temp(zones)
+    # hwmon only when no thermal zone of a CPU type exists at all (AMD hosts);
+    # a matched-but-unreadable zone stays unknown rather than swapping sensors.
+    if temp is None and not any(z["type"] in CPU_TEMP_ZONE_TYPES for z in zones):
+        temp = _read_hwmon_cpu_temp()
     if temp is not None:
         payload["temp_cpu_c"] = temp
 

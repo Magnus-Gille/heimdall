@@ -385,3 +385,31 @@ a.card:hover { text-decoration: none; border-color: var(--border-strong); transf
   position: relative;
   height: 260px;
 }
+
+/* ---- Fleet history range switch (1 day / 1 week / 1 month) --------------- */
+
+.range-switch {
+  display: inline-flex;
+  gap: 0;
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+}
+.range-switch .chart-range-btn {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  padding: var(--space-2) var(--space-4);
+  font: inherit;
+  cursor: pointer;
+}
+.range-switch .chart-range-btn:last-child { border-right: 0; }
+.range-switch .chart-range-btn:hover { color: var(--text); }
+.range-switch .chart-range-btn.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}

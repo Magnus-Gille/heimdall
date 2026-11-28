@@ -571,3 +571,15 @@ describe('pruneFleetMetrics', () => {
     db.close();
   });
 });
+
+describe('fleetPage — history range switch', () => {
+  it('renders the 1 day / 1 week / 1 month buttons and both chart canvases', () => {
+    const db = tmpDb();
+    upsertFleetHostConfig(db, { hostname: 'm5', label: 'm5' });
+    const html = fleetPage('v1', db, NOW, {});
+    for (const r of ['24h', '7d', '30d']) assert.match(html, new RegExp(`class="[^"]*fleet-range[^"]*" data-range="${r}"`));
+    assert.match(html, /id="fleet-cpu-chart"/);
+    assert.match(html, /id="fleet-temp-chart"/);
+    db.close();
+  });
+});
