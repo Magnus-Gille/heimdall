@@ -622,21 +622,35 @@ function getMetricHistoryWithRollup(db, host, metric, fromTime, toTime, aliases 
 
   const hostClause = metricHostClause(host, aliases);
 
-  // For older data, use rollups
+  // The raw/rollup seam is wherever raw data actually begins, not a fixed
+  // now-7d cut: maintenance only rolls up once a day, so raw rows can still
+  // exist (without a rollup) for up to a day (or longer if a run was missed)
+  // past the 7-day mark.
+  const oldestRaw = db.prepare(`
+    SELECT MIN(timestamp) AS t FROM metrics
+    WHERE host IN (${hostClause.sql}) AND metric = ? AND timestamp >= ? AND timestamp <= ?
+  `).get(...hostClause.params, metric, fromTime, toTime).t;
+  const seam = oldestRaw || toTime;
+
   const rollups = db.prepare(`
     SELECT bucket as timestamp, avg_value as value FROM metrics_rollup
-    WHERE host IN (${hostClause.sql}) AND metric = ? AND bucket >= ? AND bucket <= ?
+    WHERE host IN (${hostClause.sql}) AND metric = ? AND period = 'hourly'
+      AND bucket >= ? AND bucket < ?
     ORDER BY bucket ASC
-  `).all(...hostClause.params, metric, fromTime, toTime);
+  `).all(...hostClause.params, metric, fromTime, seam);
 
-  // Combine with raw data for the recent portion
+  // Long-range view: average the raw tail into hourly points so the recent
+  // week does not dominate (and bloat) the series next to hourly rollups.
   const raw = db.prepare(`
-    SELECT timestamp, value FROM metrics
+    SELECT strftime('%Y-%m-%dT%H:00:00Z', timestamp) AS timestamp, AVG(value) AS value
+    FROM metrics
     WHERE host IN (${hostClause.sql}) AND metric = ? AND timestamp >= ? AND timestamp <= ?
+      AND value IS NOT NULL
+    GROUP BY strftime('%Y-%m-%dT%H:00:00Z', timestamp)
     ORDER BY timestamp ASC
-  `).all(...hostClause.params, metric, sevenDaysAgo, toTime);
+  `).all(...hostClause.params, metric, seam, toTime);
 
-  return [...rollups.filter(r => r.timestamp < sevenDaysAgo), ...raw];
+  return [...rollups, ...raw];
 }
 
 function insertEvent(db, timestamp, host, category, severity, title, detail, source) {

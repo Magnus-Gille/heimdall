@@ -110,10 +110,6 @@ class TestListThermalZones:
         assert zones[0]["type"] == "cpu-thermal"
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 class TestHwmonFallback:
     def _chip(self, root, idx, name, milli):
         d = root / f"hwmon{idx}"
@@ -132,3 +128,7 @@ class TestHwmonFallback:
         assert _read_hwmon_cpu_temp(str(tmp_path / "nope")) is None
         self._chip(tmp_path, 0, "nvme", 30000)
         assert _read_hwmon_cpu_temp(str(tmp_path)) is None
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

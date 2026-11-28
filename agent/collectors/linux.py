@@ -177,8 +177,11 @@ def collect() -> dict:
     payload["platform"] = pi_label if pi_label else "linux"
 
     # CPU temperature (best-effort)
-    temp = _read_cpu_temp()
-    if temp is None:
+    zones = _list_thermal_zones()
+    temp = _select_cpu_temp(zones)
+    # hwmon only when no thermal zone of a CPU type exists at all (AMD hosts);
+    # a matched-but-unreadable zone stays unknown rather than swapping sensors.
+    if temp is None and not any(z["type"] in CPU_TEMP_ZONE_TYPES for z in zones):
         temp = _read_hwmon_cpu_temp()
     if temp is not None:
         payload["temp_cpu_c"] = temp

@@ -618,6 +618,10 @@ async function loadFleetChartData(key, range) {
     }
   }));
 
+  // A slower response for a previously selected range must not overwrite the
+  // data of the range the user switched to since.
+  if (range !== fleetRange) return;
+
   results.forEach((result, i) => {
     chart.data.datasets[i].data = result.data.map((point) => ({ x: point.x, y: point.y }));
   });
