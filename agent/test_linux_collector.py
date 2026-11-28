@@ -112,3 +112,23 @@ class TestListThermalZones:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class TestHwmonFallback:
+    def _chip(self, root, idx, name, milli):
+        d = root / f"hwmon{idx}"
+        d.mkdir()
+        (d / "name").write_text(name + "\n")
+        (d / "temp1_input").write_text(f"{milli}\n")
+
+    def test_k10temp_reading(self, tmp_path):
+        from collectors.linux import _read_hwmon_cpu_temp
+        self._chip(tmp_path, 0, "nvme", 30000)
+        self._chip(tmp_path, 1, "k10temp", 61300)
+        assert _read_hwmon_cpu_temp(str(tmp_path)) == 61.3
+
+    def test_missing_root_or_unknown_chips_return_none(self, tmp_path):
+        from collectors.linux import _read_hwmon_cpu_temp
+        assert _read_hwmon_cpu_temp(str(tmp_path / "nope")) is None
+        self._chip(tmp_path, 0, "nvme", 30000)
+        assert _read_hwmon_cpu_temp(str(tmp_path)) is None

@@ -174,9 +174,19 @@ function fleetPage(gitVersion, db, now, thresholds) {
       <h1 class="page-title">Fleet</h1>
       <p class="page-sub">Grimnir's node registry is authoritative; reporting aliases resolve onto canonical cards and unregistered telemetry remains historical. Green ✓ online · amber ▲ stale · red ● offline · grey ? informational/never seen.</p>
     </div>
+    <div class="range-switch" role="group" aria-label="History range">
+      <button type="button" class="chart-range-btn fleet-range active" data-range="24h" aria-pressed="true">1 day</button>
+      <button type="button" class="chart-range-btn fleet-range" data-range="7d" aria-pressed="false">1 week</button>
+      <button type="button" class="chart-range-btn fleet-range" data-range="30d" aria-pressed="false">1 month</button>
+    </div>
     <div class="card" style="margin-bottom: var(--space-4)">
-      <div class="card-head"><span class="card-title">Temperature — last 24h</span></div>
-      <div id="fleet-temp-chart-wrap" class="fleet-temp-chart-wrap" hidden><canvas id="fleet-temp-chart" height="260" data-hosts="${esc(JSON.stringify(hostnames))}" role="img" aria-label="Fleet CPU temperature over the last 24 hours"></canvas></div>
+      <div class="card-head"><span class="card-title">CPU load</span></div>
+      <div id="fleet-cpu-chart-wrap" class="fleet-temp-chart-wrap" hidden><canvas id="fleet-cpu-chart" height="260" data-hosts="${esc(JSON.stringify(hostnames))}" role="img" aria-label="Fleet CPU load history"></canvas></div>
+      <p id="fleet-cpu-chart-status" class="empty" role="status" aria-live="polite">Loading CPU load data…</p>
+    </div>
+    <div class="card" style="margin-bottom: var(--space-4)">
+      <div class="card-head"><span class="card-title">Temperature</span></div>
+      <div id="fleet-temp-chart-wrap" class="fleet-temp-chart-wrap" hidden><canvas id="fleet-temp-chart" height="260" data-hosts="${esc(JSON.stringify(hostnames))}" role="img" aria-label="Fleet CPU temperature history"></canvas></div>
       <p id="fleet-temp-chart-status" class="empty" role="status" aria-live="polite">Loading temperature data…</p>
     </div>
     <div hx-get="/api/fleet/grid" hx-trigger="every 30s" hx-swap="innerHTML">

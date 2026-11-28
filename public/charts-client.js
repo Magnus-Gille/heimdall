@@ -522,13 +522,28 @@ async function initInsightsCharts() {
   }
 }
 
-// ── Fleet temperature chart (one dataset per fleet host, overlaid) ──────────
+// ── Fleet history charts (temperature + CPU load, one dataset per host) ─────
 
-let fleetTempChart = null;
-const FLEET_TEMP_COLORS = ['#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#f7768e', '#7dcfff'];
+const FLEET_CHART_COLORS = ['#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#f7768e', '#7dcfff'];
+const FLEET_RANGE_TEXT = { '24h': 'the last 24 hours', '7d': 'the last 7 days', '30d': 'the last 30 days' };
+const FLEET_CHART_SPECS = {
+  temp: {
+    canvasId: 'fleet-temp-chart', wrapId: 'fleet-temp-chart-wrap', statusId: 'fleet-temp-chart-status',
+    metric: 'temp_cpu_c', noun: 'temperature', label: 'Temperature',
+    fmt: (v) => Number(Number(v).toPrecision(12)) + '°C',
+  },
+  cpu: {
+    canvasId: 'fleet-cpu-chart', wrapId: 'fleet-cpu-chart-wrap', statusId: 'fleet-cpu-chart-status',
+    metric: 'cpu_pct', noun: 'CPU load', label: 'CPU load',
+    fmt: (v) => Number(Number(v).toPrecision(12)) + '%',
+  },
+};
+const fleetCharts = {};
+let fleetRange = '24h';
 
-function initFleetTempChart() {
-  const canvas = document.getElementById('fleet-temp-chart');
+function initFleetChart(key) {
+  const spec = FLEET_CHART_SPECS[key];
+  const canvas = document.getElementById(spec.canvasId);
   if (!canvas) return;
 
   // Host list is passed via a CSP-safe data attribute (inline <script> is blocked
@@ -538,15 +553,15 @@ function initFleetTempChart() {
   if (!Array.isArray(hosts)) hosts = [];
 
   const ctx = canvas.getContext('2d');
-  if (fleetTempChart) fleetTempChart.destroy();
+  if (fleetCharts[key]) fleetCharts[key].chart.destroy();
 
-  fleetTempChart = new Chart(ctx, {
+  const chart = new Chart(ctx, {
     type: 'line',
     data: {
       datasets: hosts.map((host, i) => ({
         label: host,
         data: [],
-        borderColor: FLEET_TEMP_COLORS[i % FLEET_TEMP_COLORS.length],
+        borderColor: FLEET_CHART_COLORS[i % FLEET_CHART_COLORS.length],
         backgroundColor: 'transparent',
         borderWidth: 1.5,
         pointRadius: 0,
@@ -568,10 +583,7 @@ function initFleetTempChart() {
           grid: { color: 'rgba(59, 66, 97, 0.3)' },
         },
         y: {
-          ticks: {
-            color: '#565f89',
-            callback: function(value) { return Number(Number(value).toPrecision(12)) + '°C'; },
-          },
+          ticks: { color: '#565f89', callback: spec.fmt },
           grid: { color: 'rgba(59, 66, 97, 0.3)' },
         },
       },
@@ -580,56 +592,77 @@ function initFleetTempChart() {
       },
     },
   });
-
-  return loadFleetTempData(hosts, '24h');
+  fleetCharts[key] = { chart, hosts };
+  return loadFleetChartData(key, fleetRange);
 }
 
-async function loadFleetTempData(hosts, range) {
-  if (!fleetTempChart) return;
+function initFleetTempChart() { return initFleetChart('temp'); }
+function initFleetCpuChart() { return initFleetChart('cpu'); }
+
+async function loadFleetChartData(key, range) {
+  const state = fleetCharts[key];
+  if (!state) return;
+  const spec = FLEET_CHART_SPECS[key];
+  const { chart, hosts } = state;
 
   const results = await Promise.all(hosts.map(async (host) => {
     try {
-      const response = await fetch('/api/metrics/' + host + '/temp_cpu_c?range=' + range);
+      const response = await fetch('/api/metrics/' + host + '/' + spec.metric + '?range=' + range);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      if (!Array.isArray(data)) throw new Error('Invalid temperature response');
+      if (!Array.isArray(data)) throw new Error('Invalid ' + spec.noun + ' response');
       return { data, failed: false };
     } catch (err) {
-      console.error('Failed to load fleet temperature data for ' + host + ':', err);
+      console.error('Failed to load fleet ' + spec.noun + ' data for ' + host + ':', err);
       return { data: [], failed: true };
     }
   }));
 
   results.forEach((result, i) => {
-    fleetTempChart.data.datasets[i].data = result.data.map((point) => ({ x: point.x, y: point.y }));
+    chart.data.datasets[i].data = result.data.map((point) => ({ x: point.x, y: point.y }));
   });
 
   const hasSamples = results.some((result) => result.data.length > 0);
   const failedCount = results.filter((result) => result.failed).length;
-  const wrapper = document.getElementById('fleet-temp-chart-wrap');
-  const status = document.getElementById('fleet-temp-chart-status');
+  const wrapper = document.getElementById(spec.wrapId);
+  const status = document.getElementById(spec.statusId);
   wrapper.hidden = !hasSamples;
   status.hidden = hasSamples && failedCount === 0;
   if (failedCount > 0) {
-    status.textContent = `Temperature data unavailable for ${failedCount} of ${hosts.length} hosts.`;
+    status.textContent = `${spec.label} data unavailable for ${failedCount} of ${hosts.length} hosts.`;
   } else if (!hasSamples) {
-    status.textContent = range === '24h'
-      ? 'No temperature samples in the last 24 hours.'
-      : 'No temperature samples in the selected range.';
+    status.textContent = `No ${spec.noun} samples in ${FLEET_RANGE_TEXT[range] || 'the selected range'}.`;
   }
   if (hasSamples) {
     // Chart.js measured a zero-sized canvas while the wrapper was hidden.
-    fleetTempChart.resize();
-    fleetTempChart.update('none');
+    chart.resize();
+    chart.update('none');
   }
 }
 
-// Initialize fleet temperature chart on page load if canvas present
-if (document.getElementById('fleet-temp-chart')) {
+// One-click range switch (1 day / 1 week / 1 month) shared by both fleet charts.
+document.addEventListener('click', function(e) {
+  const btn = e.target && e.target.closest ? e.target.closest('.fleet-range') : null;
+  if (!btn) return;
+  const range = btn.dataset.range;
+  if (!FLEET_RANGE_TEXT[range]) return;
+  fleetRange = range;
+  document.querySelectorAll('.fleet-range').forEach((b) => {
+    const on = b === btn;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  Object.keys(fleetCharts).forEach((key) => loadFleetChartData(key, range));
+});
+
+function initFleetCharts() { initFleetTempChart(); initFleetCpuChart(); }
+
+// Initialize fleet charts on page load if canvases present
+if (document.getElementById('fleet-temp-chart') || document.getElementById('fleet-cpu-chart')) {
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initFleetTempChart);
+    document.addEventListener('DOMContentLoaded', initFleetCharts);
   } else {
-    initFleetTempChart();
+    initFleetCharts();
   }
 }
 
