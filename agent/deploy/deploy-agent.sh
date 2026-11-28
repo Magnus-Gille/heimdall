@@ -72,13 +72,15 @@ if [ "$linger_state" != "yes" ]; then
 fi
 REMOTE_PREFLIGHT
 
-# 2. Sync agent source. rsync excludes host-owned config.env and VERSION; without
+# 2. Sync agent source. rsync excludes host-owned config.env (and its backups such as
+# config.env.pre-producer-tokens, which the rollback helper needs) and VERSION; without
 # --delete-excluded, those exclusions are also protected from --delete.
 rsync -av --delete \
   --exclude '__pycache__/' \
   --exclude '.pytest_cache/' \
   --exclude '*.pyc' \
   --exclude 'config.env' \
+  --exclude 'config.env.*' \
   --exclude 'VERSION' \
   "${AGENT_DIR}/" \
   "${TARGET_HOST}:~/repos/heimdall/agent/"
