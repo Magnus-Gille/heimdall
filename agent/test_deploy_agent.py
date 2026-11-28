@@ -205,6 +205,8 @@ def test_deploy_preserves_config_updates_unit_and_orders_every_step(tmp_path):
     assert "--delete" in rsync_args
     assert "config.env" in rsync_args
     assert rsync_args[rsync_args.index("config.env") - 1] == "--exclude"
+    assert "config.env.*" in rsync_args
+    assert rsync_args[rsync_args.index("config.env.*") - 1] == "--exclude"
     assert "--delete-excluded" not in rsync_args
 
     install_payload = Path(env["MOCK_INSTALL_PAYLOAD"]).read_text()
