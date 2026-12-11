@@ -43,6 +43,18 @@ This lets managed backups mature normally while alerting when they consume the
 filesystem safety margin. Private overlays inherit the committed policy unless
 they explicitly replace `disk_volumes`.
 
+### Scheduled GitHub workflow checks
+
+`workflow_watches` lists scheduled GitHub Actions workflows in public
+repositories that act as off-host checks (for example munin-memory's daily TLS
+posture check). Every 30 minutes the collector reads the newest completed
+`schedule` or `workflow_dispatch` run on the watched branch through the public
+REST API, without a credential. A failed run raises one alert at the entry's
+`severity` (default `critical`, so it is pushed); a successful run resolves it;
+no completed run within `max_age_hours` raises a warning. Cancelled runs are
+skipped, and an unreachable or rate-limited API changes nothing. Private
+overlays inherit the committed list unless they supply `workflow_watches`.
+
 ## Features
 
 - Service discovery from Grimnir's `services.json`, enriched by `heimdall.config.json`.

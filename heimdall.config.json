@@ -161,5 +161,14 @@
     "stale_after_s": 90,
     "offline_after_s": 600,
     "sleep_after_s": 1800
-  }
+  },
+  "workflow_watches": [
+    {
+      "repo": "Magnus-Gille/munin-memory",
+      "workflow": "tls-posture.yml",
+      "label": "Munin TLS posture",
+      "max_age_hours": 36,
+      "severity": "critical"
+    }
+  ]
 }

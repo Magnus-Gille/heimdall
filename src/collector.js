@@ -866,6 +866,19 @@ async function run() {
   } catch (err) {
     console.warn(`  Code health staleness check failed: ${err.message}`);
   }
+  // Scheduled GitHub workflows that act as off-host checks (HEIM-113). Rules
+  // and the 30-min poll gate live in workflow-watch.js.
+  try {
+    const { evaluateWorkflowWatches, loadWorkflowWatches } = require('./workflow-watch');
+    const { watches, errors } = loadWorkflowWatches();
+    for (const e of errors) console.warn(`  Workflow watch config: ${e}`);
+    const wf = await evaluateWorkflowWatches(db, { watches });
+    if (wf.polled) {
+      console.log(`  Workflow watches: ${wf.passing.length} passing, ${wf.failing.length} failing, ${wf.stale.length} stale, ${wf.unknown.length} unknown`);
+    }
+  } catch (err) {
+    console.warn(`  Workflow watch check failed: ${err.message}`);
+  }
 
   db.close();
   console.log(`[${new Date().toISOString()}] Collection cycle complete`);
