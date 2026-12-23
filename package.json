@@ -36,7 +36,7 @@
     "better-sqlite3": "^12.8.0",
     "fastify": "^5.12.6",
     "marked": "^17.0.6",
-    "sanitize-html": "^2.18.1"
+    "sanitize-html": "^2.18.2"
   },
   "overrides": {
     "brace-expansion": "5.0.12",
