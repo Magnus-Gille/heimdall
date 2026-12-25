@@ -475,8 +475,10 @@ async function run() {
   }
 
   // 3. Collect Hugin tasks
+  let huginPendingCount = null;
   try {
     const tasks = readHuginTasks();
+    huginPendingCount = tasks.filter(t => t.status === 'pending').length;
     const taskEvents = detectTaskChanges(db, tasks);
     for (const evt of taskEvents) {
       logEvent(db, 'control-node', evt.category, evt.severity, evt.title, evt.detail, evt.source);
@@ -497,29 +499,41 @@ async function run() {
     console.error('  Hugin task collection failed:', err.message);
   }
 
-  // 3b. Hugin dispatcher heartbeat
+  // 3b. Hugin dispatcher heartbeat (HEIM-78: contract-aligned liveness + queued-work attention)
   try {
+    const { readHuginHeartbeatEntry } = require('./hugin');
+    const { assessWorkerLiveness, parsePollIntervalMs } = require('./hugin-liveness');
+    const { createAlert, resolveAlert } = require('./alerts');
     const heartbeat = readHuginHeartbeat();
+    const heartbeatEntry = readHuginHeartbeatEntry();
     const alertTitle = 'Hugin dispatcher may be down';
+    const pollIntervalMs = parsePollIntervalMs(process.env.HUGIN_POLL_INTERVAL_MS);
+    const liveness = assessWorkerLiveness({
+      heartbeat: heartbeatEntry,
+      now: Date.now(),
+      pollIntervalMs,
+      pendingCount: huginPendingCount,
+    });
+
     if (heartbeat && heartbeat.status !== 'unknown') {
       insertMetrics(db, [
         { timestamp, host: 'control-node', metric: 'hugin_heartbeat_age_ms', value: heartbeat.freshness_ms, unit: 'ms', metadata: null },
         { timestamp, host: 'control-node', metric: 'hugin_queue_depth', value: heartbeat.queue_depth, unit: 'count', metadata: null },
         { timestamp, host: 'control-node', metric: 'hugin_uptime_s', value: heartbeat.uptime_s, unit: 'seconds', metadata: null },
       ]);
+    }
 
-      // Alert if heartbeat stale >5 min
-      if (heartbeat.freshness_ms > 5 * 60000) {
-        const { createAlert } = require('./alerts');
-        createAlert(db, 'control-node', 'task', 'warning', alertTitle,
-          `No heartbeat since ${heartbeat.polled_at}`);
-      } else {
-        const { resolveAlert } = require('./alerts');
-        resolveAlert(db, 'control-node', alertTitle);
-      }
-      console.log(`  Hugin heartbeat: ${heartbeat.status} (${Math.round(heartbeat.freshness_ms / 1000)}s ago)`);
+    if (liveness.state === 'unknown') {
+      // Read failure: neither raise a false absent alert nor resolve an active one.
+      console.log(`  Hugin heartbeat: unknown (${liveness.reason})`);
+    } else if (liveness.attention) {
+      const queueText = huginPendingCount === null ? 'pending queue unknown' : `${huginPendingCount} pending task(s)`;
+      const detail = `Hugin worker state=${liveness.state} (threshold ${Math.round(liveness.thresholdMs / 1000)}s): last poll ${liveness.polledAt || 'never'} (${queueText})`;
+      createAlert(db, 'control-node', 'task', 'warning', alertTitle, detail);
+      console.log(`  Hugin heartbeat: ${liveness.state} (attention=true, threshold=${liveness.thresholdMs}ms)`);
     } else {
-      console.log('  Hugin heartbeat: no data');
+      resolveAlert(db, 'control-node', alertTitle);
+      console.log(`  Hugin heartbeat: ${liveness.state} (attention=false${liveness.ageMs != null ? `, ${Math.round(liveness.ageMs / 1000)}s ago` : ''})`);
     }
   } catch (err) {
     console.error('  Hugin heartbeat collection failed:', err.message);
