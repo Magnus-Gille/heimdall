@@ -47,6 +47,19 @@ function computeAttention(state, pendingCount) {
 function assessWorkerLiveness({ heartbeat, now = Date.now(), pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, pendingCount = null } = {}) {
   const thresholdMs = computeWorkerLivenessThresholdMs(pollIntervalMs);
 
+  if (heartbeat && heartbeat.readError) {
+    return {
+      state: 'unknown',
+      attention: false,
+      ageMs: null,
+      thresholdMs,
+      workerId: null,
+      currentTask: null,
+      polledAt: null,
+      reason: 'failed to read tasks/_heartbeat from Munin DB',
+    };
+  }
+
   if (!heartbeat || heartbeat.raw === undefined || heartbeat.raw === null) {
     return {
       state: 'absent',
@@ -115,9 +128,12 @@ function assessWorkerLiveness({ heartbeat, now = Date.now(), pollIntervalMs = DE
     };
   }
 
-  const polledAt = typeof data.polled_at === 'string' && data.polled_at
+  const polledAtRaw = typeof data.polled_at === 'string' && data.polled_at
     ? data.polled_at
     : (typeof heartbeat.updated_at === 'string' ? heartbeat.updated_at : null);
+  const polledAt = polledAtRaw && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(polledAtRaw)
+    ? `${polledAtRaw.replace(' ', 'T')}Z`
+    : polledAtRaw;
   const parsedMs = polledAt ? Date.parse(polledAt) : NaN;
   if (!Number.isFinite(parsedMs)) {
     return {

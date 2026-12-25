@@ -283,6 +283,10 @@ function getTaskQueueMetrics(tasks) {
  * Read Hugin dispatcher heartbeat from Munin DB.
  * Returns { polled_at, queue_depth, current_task, uptime_s, status, freshness_ms } or null.
  */
+/**
+ * Read the raw `tasks/_heartbeat` entry so callers can distinguish a genuine
+ * absent entry (`null`) from a DB read failure (`{ readError: true }`).
+ */
 function readHuginHeartbeatEntry() {
   try {
     const munin = new Database(MUNIN_DB_PATH, { readonly: true, fileMustExist: true });
@@ -300,7 +304,7 @@ function readHuginHeartbeatEntry() {
     }
   } catch (err) {
     console.error('Failed to read Hugin heartbeat entry:', err.message);
-    return null;
+    return { readError: true };
   }
 }
 

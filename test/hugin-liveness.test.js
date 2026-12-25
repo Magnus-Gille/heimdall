@@ -84,4 +84,18 @@ describe('hugin-liveness contract (HEIM-78)', () => {
     const badSkew = hb({ worker_id: 'w1', polled_at: isoAt(61_000), current_task: null });
     assert.equal(assessWorkerLiveness({ heartbeat: badSkew, now: NOW, pendingCount: 1 }).state, 'malformed');
   });
+
+  it('returns unknown (no attention transition) on DB read errors and normalizes SQLite UTC updated_at', () => {
+    const errRes = assessWorkerLiveness({ heartbeat: { readError: true }, now: NOW, pendingCount: 5 });
+    assert.equal(errRes.state, 'unknown');
+    assert.equal(errRes.attention, false);
+
+    const sqliteFallback = assessWorkerLiveness({
+      heartbeat: { raw: JSON.stringify({ worker_id: 'w1', current_task: null }), updated_at: '2026-12-25 21:59:00' },
+      now: NOW,
+      pendingCount: 2,
+    });
+    assert.equal(sqliteFallback.state, 'healthy-idle');
+    assert.equal(sqliteFallback.ageMs, 60_000);
+  });
 });

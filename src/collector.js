@@ -523,14 +523,18 @@ async function run() {
       ]);
     }
 
-    if (liveness.attention) {
+    if (liveness.state === 'unknown') {
+      // Read failure: neither raise a false absent alert nor resolve an active one.
+      console.log(`  Hugin heartbeat: unknown (${liveness.reason})`);
+    } else if (liveness.attention) {
       const queueText = huginPendingCount === null ? 'pending queue unknown' : `${huginPendingCount} pending task(s)`;
-      const detail = `Hugin worker state=${liveness.state}: ${liveness.reason} (${queueText})`;
+      const detail = `Hugin worker state=${liveness.state} (threshold ${Math.round(liveness.thresholdMs / 1000)}s): last poll ${liveness.polledAt || 'never'} (${queueText})`;
       createAlert(db, 'control-node', 'task', 'warning', alertTitle, detail);
+      console.log(`  Hugin heartbeat: ${liveness.state} (attention=true, threshold=${liveness.thresholdMs}ms)`);
     } else {
       resolveAlert(db, 'control-node', alertTitle);
+      console.log(`  Hugin heartbeat: ${liveness.state} (attention=false${liveness.ageMs != null ? `, ${Math.round(liveness.ageMs / 1000)}s ago` : ''})`);
     }
-    console.log(`  Hugin heartbeat: ${liveness.state} (attention=${liveness.attention}${liveness.ageMs != null ? `, ${Math.round(liveness.ageMs / 1000)}s ago` : ''})`);
   } catch (err) {
     console.error('  Hugin heartbeat collection failed:', err.message);
   }
