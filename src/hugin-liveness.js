@@ -29,7 +29,12 @@ function isValidWorkerId(value) {
 
 function isValidCurrentTask(value) {
   if (value === null || value === undefined) return true;
-  return typeof value === 'string' && value.length <= 200 && value.startsWith('tasks/') && !/[\s\x00-\x1f]/.test(value);
+  if (typeof value !== 'string' || value.length > 200 || !value.startsWith('tasks/')) return false;
+  if (/\s/.test(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) < 0x20) return false;
+  }
+  return true;
 }
 
 function computeAttention(state, pendingCount) {
