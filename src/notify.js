@@ -162,7 +162,8 @@ function buildCriticalAlertText(alert) {
   const title = oneLine(alert && alert.title, 200) || 'Unknown alert';
   const host = oneLine(alert && alert.host, 120) || 'unknown host';
   const detail = oneLine(alert && alert.detail, 400);
-  let text = `[Grimnir alert] CRITICAL: ${title}\nHost: ${host}`;
+  const reminder = alert && alert.notification_sent_at ? 'REMINDER, still open: ' : '';
+  let text = `[Grimnir alert] ${reminder}CRITICAL: ${title}\nHost: ${host}`;
   if (detail) text += `\n${detail}`;
   return text.slice(0, ALERT_TEXT_MAX);
 }

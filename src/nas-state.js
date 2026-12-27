@@ -67,14 +67,26 @@ const NAS_ALERT_DEDUP_KEY = 'heimdall:nas-unreachable';
  * alert, and backup-staleness alerts (evaluated only while the NAS answers)
  * are reaped as "no data" after 6 h (HEIM-117).
  */
-function syncNasAlert(db, state, detail) {
+function syncNasAlert(db, state, detail, opts = {}) {
   const { createAlert } = require('./alerts');
   const { resolveAlertByDedupKey } = require('./db');
-  if (state === STATES.UNREACHABLE || state === STATES.SSH_BROKEN) {
-    const why = state === STATES.UNREACHABLE ? 'ping failed' : `SSH collection failed${detail ? `: ${detail}` : ''}`;
+  const noData = state === STATES.DEGRADED && opts.noData === true;
+  if (state === STATES.UNREACHABLE || state === STATES.SSH_BROKEN || noData) {
+    const why = state === STATES.UNREACHABLE
+      ? 'ping failed'
+      : noData
+        ? 'host answers over SSH but no probe returned data'
+        : `SSH collection failed${detail ? `: ${detail}` : ''}`;
     createAlert(db, 'nas', 'system', 'critical', NAS_ALERT_TITLE,
       `NAS has not reported (${why}). Backups to the NAS are not being verified while it is down.`,
       { dedup_key: NAS_ALERT_DEDUP_KEY, source: 'collector' });
+    // Backup-freshness alerts are only evaluated while the NAS answers. Keep the
+    // ones already open alive, otherwise alert-reaper closes them as "no data"
+    // after 6 h, exactly when the backups cannot be verified at all.
+    db.prepare(`
+      UPDATE alerts SET last_observed_at = ?
+      WHERE host = 'nas' AND category = 'backup' AND resolved_at IS NULL
+    `).run(new Date().toISOString());
   } else if (state === STATES.HEALTHY || state === STATES.DEGRADED) {
     resolveAlertByDedupKey(db, NAS_ALERT_DEDUP_KEY);
   }

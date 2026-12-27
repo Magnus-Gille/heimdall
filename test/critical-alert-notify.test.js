@@ -11,6 +11,7 @@ const {
   openDatabase,
   createAlert,
   resolveAlert,
+  getPendingCriticalAlertNotifications,
 } = require('../src/db');
 const {
   buildCriticalAlertText,
@@ -70,7 +71,7 @@ describe('critical alert notification migration', () => {
     old.close();
 
     const db = openDatabase(dbPath);
-    assert.equal(db.pragma('user_version', { simple: true }), 16);
+    assert.equal(db.pragma('user_version', { simple: true }), 17);
     const row = db.prepare('SELECT notification_sent_at FROM alerts').get();
     assert.equal(row.notification_sent_at, 'backfilled');
     db.close();
@@ -268,5 +269,67 @@ describe('buildCriticalAlertText', () => {
     assert.match(text, /^\[Grimnir alert\] CRITICAL:/);
     assert.ok(!text.includes('\nspoofed heading'));
     assert.ok(text.length <= 800);
+  });
+});
+
+describe('critical alert reminders (HEIM-117)', () => {
+  const T0 = '2026-07-23T10:00:00Z';
+  const at = (hours) => () => new Date(Date.parse(T0) + hours * 3600000);
+
+  it('reminds at most once per 24h while the alert stays open', async () => {
+    const db = tmpDb();
+    createAlert(db, 'nas', 'system', 'critical', 'NAS unreachable', 'down');
+    const sent = [];
+    const mk = (hours) => ({ chatId: 1, now: at(hours), sendTelegram: async (c, t) => sent.push(t) });
+    await sendCriticalAlertNotifications(db, mk(0));
+    await sendCriticalAlertNotifications(db, mk(23));
+    assert.equal(sent.length, 1);
+    await sendCriticalAlertNotifications(db, mk(24.1));
+    assert.equal(sent.length, 2);
+    assert.match(sent[1], /REMINDER/);
+    assert.doesNotMatch(sent[0], /REMINDER/);
+    await sendCriticalAlertNotifications(db, mk(30));
+    assert.equal(sent.length, 2);
+    await sendCriticalAlertNotifications(db, mk(49));
+    assert.equal(sent.length, 3);
+    db.close();
+  });
+
+  it('does not remind about acknowledged or resolved alerts', async () => {
+    const db = tmpDb();
+    const a = createAlert(db, 'nas', 'system', 'critical', 'A', 'x');
+    const b = createAlert(db, 'nas', 'system', 'critical', 'B', 'x');
+    const sent = [];
+    const mk = (hours) => ({ chatId: 1, now: at(hours), sendTelegram: async (c, t) => sent.push(t) });
+    await sendCriticalAlertNotifications(db, mk(0));
+    db.prepare('UPDATE alerts SET acknowledged = 1 WHERE id = ?').run(a);
+    db.prepare("UPDATE alerts SET resolved_at = '2026-07-23T12:00:00Z' WHERE id = ?").run(b);
+    await sendCriticalAlertNotifications(db, mk(25));
+    assert.equal(sent.length, 2);
+    db.close();
+  });
+
+  it('never reminds about rows backfilled before the outbox existed', async () => {
+    const db = tmpDb();
+    const id = createAlert(db, 'nas', 'system', 'critical', 'Old', 'x');
+    db.prepare("UPDATE alerts SET notification_sent_at = 'backfilled' WHERE id = ?").run(id);
+    const sent = [];
+    await sendCriticalAlertNotifications(db, { chatId: 1, now: at(500), sendTelegram: async (c, t) => sent.push(t) });
+    assert.equal(sent.length, 0);
+    db.close();
+  });
+
+  it('first start after upgrade re-stamps open notified alerts instead of flooding', () => {
+    const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-rem-')), 'h.db');
+    const first = openDatabase(dbPath);
+    const id = createAlert(first, 'nas', 'system', 'critical', 'Standing', 'x');
+    first.prepare("UPDATE alerts SET notification_sent_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+    first.pragma('user_version = 16');
+    first.close();
+    const db = openDatabase(dbPath);
+    const row = db.prepare('SELECT notification_sent_at FROM alerts WHERE id = ?').get(id);
+    assert.ok(Date.parse(row.notification_sent_at) > Date.now() - 60000);
+    assert.equal(getPendingCriticalAlertNotifications(db, new Date().toISOString()).length, 0);
+    db.close();
   });
 });

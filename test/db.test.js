@@ -81,7 +81,7 @@ describe('openDatabase', () => {
     // Open again — should not throw
     const db2 = openDatabase(dbPath);
     const version = db2.pragma('user_version', { simple: true });
-    assert.strictEqual(version, 16); // bump when MIGRATIONS grows (v16 code-health run bookkeeping)
+    assert.strictEqual(version, 17); // bump when MIGRATIONS grows (v17 critical-alert reminder re-stamp)
     db2.close();
   });
 
@@ -113,7 +113,7 @@ describe('openDatabase', () => {
     legacy.close();
 
     const db = openDatabase(dbPath);
-    assert.equal(db.pragma('user_version', { simple: true }), 16);
+    assert.equal(db.pragma('user_version', { simple: true }), 17);
     assert.deepEqual(db.prepare('SELECT id, status FROM code_health_audit').all(), [{ id: 41, status: 'incomplete' }]);
     const inserted = db.prepare(`INSERT INTO code_health_audit (event_at, source_kind, operation, status)
       VALUES ('2026-10-02T00:00:00Z', 'objective', 'admit', 'current')`).run();
@@ -211,7 +211,7 @@ describe('openDatabase', () => {
     legacy.close();
 
     const db = openDatabase(dbPath);
-    assert.equal(db.pragma('user_version', { simple: true }), 16);
+    assert.equal(db.pragma('user_version', { simple: true }), 17);
 
     const hostCols = db.prepare('PRAGMA table_info(fleet_hosts)').all();
     const metricCols = db.prepare('PRAGMA table_info(fleet_metrics)').all();
@@ -255,7 +255,7 @@ describe('openDatabase', () => {
     v11.close();
 
     const db = openDatabase(dbPath);
-    assert.equal(db.pragma('user_version', { simple: true }), 16);
+    assert.equal(db.pragma('user_version', { simple: true }), 17);
     const hostCols = db.prepare('PRAGMA table_info(fleet_hosts)').all();
     assert.ok(hostCols.some((c) => c.name === 'agent_version'));
     assert.ok(hostCols.some((c) => c.name === 'membership_state'));
