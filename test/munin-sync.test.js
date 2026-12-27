@@ -58,6 +58,20 @@ describe('syncAlertsToMunin', () => {
     assert.match(calls[0].args.content, /No active infrastructure alerts/);
   });
 
+  it('retries the write next cycle when Munin fails', async () => {
+    createAlert(db, 'pi', 'disk', 'warning', 'Disk high', '91%');
+    globalThis.fetch = async (_url, init) => {
+      calls.push({ name: JSON.parse(init.body).params.name });
+      return { ok: false, status: 500, text: async () => 'down' };
+    };
+    const warn = console.warn;
+    console.warn = () => {};
+    await syncAlertsToMunin(db);
+    await syncAlertsToMunin(db);
+    console.warn = warn;
+    assert.deepEqual(calls.map((c) => c.name), ['memory_write', 'memory_write']);
+  });
+
   it('writes nothing when the alert state is unchanged', async () => {
     createAlert(db, 'pi', 'disk', 'warning', 'Disk high', '91%');
     await syncAlertsToMunin(db);

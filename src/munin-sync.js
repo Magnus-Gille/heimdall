@@ -104,12 +104,19 @@ async function syncAlertsToMunin(db) {
       if (info.detail) lines.push(`  detail: ${info.detail}`);
     }
   }
-  await muninRpc('memory_write', {
+  const written = await muninRpc('memory_write', {
     namespace: NAMESPACE,
     key: 'active',
     content: lines.join('\n'),
     tags: ['alert', 'infrastructure', 'status'],
   });
+
+  // A failed write returns null: keep the old fingerprint so the next cycle retries.
+  // `active` is now the only Munin record of alert state.
+  if (written === null) {
+    console.warn('  Munin sync: active alerts write failed, will retry next cycle');
+    return;
+  }
 
   // Persist state for next cycle (keyed by host:title)
   const stateToSave = new Map();
