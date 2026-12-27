@@ -155,6 +155,13 @@ function buildSnapshot(raw, now = Date.now()) {
   for (const p of raw) {
     const groupOf = new Map((p.states || []).map((s) => [s.id, s.group]));
     const groups = { backlog: 0, unstarted: 0, started: 0, completed: 0, cancelled: 0, other: 0 };
+    const projectWeekly = Array.from({ length: 8 }, (_, i) => ({
+      weekStart: thisWeek - (7 - i) * 7 * DAY,
+      closed: 0,
+    }));
+    let projectClosed7d = 0;
+    let projectClosed30d = 0;
+
     for (const issue of p.issues || []) {
       if (issue.archived_at) continue;
       let g = groupOf.get(typeof issue.state === 'object' ? issue.state?.id : issue.state);
@@ -165,20 +172,23 @@ function buildSnapshot(raw, now = Date.now()) {
       if (g === 'completed') {
         const done = ts(issue.completed_at);
         if (done !== null) {
-          if (now - done <= 7 * DAY) totals.closed7d++;
-          if (now - done <= 30 * DAY) totals.closed30d++;
+          if (now - done <= 7 * DAY) {
+            totals.closed7d++;
+            projectClosed7d++;
+          }
+          if (now - done <= 30 * DAY) {
+            totals.closed30d++;
+            projectClosed30d++;
+          }
           const bucket = weekly.find((w) => done >= w.weekStart && done < w.weekStart + 7 * DAY);
           if (bucket) bucket.closed++;
+          const pBucket = projectWeekly.find((w) => done >= w.weekStart && done < w.weekStart + 7 * DAY);
+          if (pBucket) pBucket.closed++;
         }
       }
     }
-    const count = Object.values(groups).reduce((a, b) => a + b, 0);
-    const finished = groups.completed + groups.cancelled;
-    projects.push({
-      identifier: p.identifier, name: p.name, groups, total: count, open: count - finished,
-      pct: count ? Math.round((groups.completed / count) * 100) : 0, truncated: !!p.truncated,
-    });
 
+    let activeCycle = null;
     for (const c of p.cycles || []) {
       const start = ts(c.start_date), end = ts(c.end_date);
       if (start === null || end === null || now < start || now > end + DAY) continue; // current only
@@ -186,13 +196,32 @@ function buildSnapshot(raw, now = Date.now()) {
       const completed = num(c.completed_issues) ?? 0;
       const cancelled = num(c.cancelled_issues) ?? 0;
       totals.inCycle += Math.max(0, total - completed - cancelled);
-      cycles.push({
+      const cycleSummary = {
         project: p.identifier, name: String(c.name || 'Cycle'), start, end, total, completed, cancelled,
         pct: total ? Math.round((completed / total) * 100) : 0,
         elapsedPct: Math.max(0, Math.min(100, Math.round(((now - start) / (end + DAY - start)) * 100))),
         daysLeft: Math.max(0, Math.ceil((end + DAY - now) / DAY)),
-      });
+      };
+      cycles.push(cycleSummary);
+      if (!activeCycle) activeCycle = cycleSummary;
     }
+
+    const count = Object.values(groups).reduce((a, b) => a + b, 0);
+    const finished = groups.completed + groups.cancelled;
+    projects.push({
+      identifier: p.identifier,
+      name: p.name,
+      groups,
+      total: count,
+      open: count - finished,
+      pct: count ? Math.round((groups.completed / count) * 100) : 0,
+      closed7d: projectClosed7d,
+      closed30d: projectClosed30d,
+      runratePerWeek: Number(((projectClosed30d / 30) * 7).toFixed(1)),
+      weekly: projectWeekly,
+      activeCycle,
+      truncated: !!p.truncated,
+    });
 
     for (const m of p.modules || []) {
       if (m.archived_at || ['completed', 'cancelled'].includes(String(m.status || '').toLowerCase())) continue;

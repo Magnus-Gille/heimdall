@@ -79,7 +79,7 @@ module.exports = [
     },
   },
   {
-    files: ['public/app.js', 'public/charts-client.js', 'public/reader.js'],
+    files: ['public/app.js', 'public/charts-client.js', 'public/command-deck.js', 'public/reader.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'script',

@@ -316,11 +316,18 @@ function overviewPage(gitVersion, deps = {}) {
   const machines = overviewFleetMachines(buildMachines(db, now, thresholds, { baselineVersion: gitVersion }));
   const status = buildOverviewStatus({ machines, snapshots, alertCount, versions, overallStatus });
   const findings = findingsFromSnapshots(snapshots);
+  const v = esc(gitVersion || 'dev');
 
-  const content = `
-    <div class="page-head">
-      <h1 class="page-title">Overview</h1>
-      <p class="page-sub">Bifröst watch — the whole estate at a glance.</p>
+  const content = `<div class="cmd-deck">
+    <div class="cmd-banner">
+      <div class="cmd-banner-title">
+        <h1>HEIMDALL // COMMAND DECK</h1>
+        <span class="cmd-banner-sub">MU-TH-UR TELEMETRY &amp; PROJECT OPS</span>
+      </div>
+      <div class="cmd-banner-meta">
+        <span class="cmd-live-dot">LIVE LINK</span>
+        <span id="cmd-clock" class="mono">SYNC…</span>
+      </div>
     </div>
 
     ${sectionHead('M5 inference', '/services/m5-gateway', 'Models and details')}
@@ -332,30 +339,103 @@ function overviewPage(gitVersion, deps = {}) {
       ${overviewStatusSection(status)}
     </div>
 
-    ${sectionHead('Fleet attention', '/fleet', 'View fleet')}
-    <div hx-get="/api/overview/fleet" hx-trigger="every 30s" hx-swap="innerHTML">
-      ${fleetGridFragment(db, now, thresholds, { exceptionsOnly: true, excludeHostnames: ['m5'], baselineVersion: gitVersion })}
+    <div id="hw-backdrop" class="hw-backdrop" aria-hidden="true"></div>
+    <section id="hw-console" class="hw-console" aria-label="Hardware Telemetry History">
+      <div class="hw-header">
+        <div class="hw-title-group">
+          <h2 class="hw-title">HARDWARE TELEMETRY // HISTORY</h2>
+          <span id="hw-window-label" class="hw-window-label">LOADING WINDOW…</span>
+        </div>
+        <div class="hw-controls">
+          <div class="hw-btn-group" role="group" aria-label="Metric selector">
+            <button type="button" class="hw-btn is-active" data-metric="temp_cpu_c">TEMP °C</button>
+            <button type="button" class="hw-btn" data-metric="cpu_pct">CPU %</button>
+            <button type="button" class="hw-btn" data-metric="ram_used_pct">RAM %</button>
+            <button type="button" class="hw-btn" data-metric="stack">STACK</button>
+          </div>
+          <div class="hw-btn-group" role="group" aria-label="Time range">
+            <button type="button" class="hw-btn" data-range="6h">6H</button>
+            <button type="button" class="hw-btn is-active" data-range="24h">24H</button>
+            <button type="button" class="hw-btn" data-range="7d">7D</button>
+            <button type="button" class="hw-btn" data-range="30d">30D</button>
+          </div>
+          <button type="button" id="hw-reset-zoom" class="hw-action-btn" disabled>RESET ZOOM</button>
+          <button type="button" id="hw-expand-btn" class="hw-action-btn is-accent">⤢ EXPAND [F]</button>
+        </div>
+      </div>
+
+      <div id="hw-hosts" class="hw-hosts" role="group" aria-label="Host selector"></div>
+      <div id="hw-readouts" class="hw-readouts"></div>
+      <div id="hw-ribbons" class="hw-ribbons"></div>
+
+      <div id="hw-chart-stage" class="hw-chart-stage">
+        <canvas id="hw-chart-canvas" aria-label="Hardware history chart"></canvas>
+        <div id="hw-zoom-box" class="hw-zoom-box" aria-hidden="true"></div>
+      </div>
+
+      <div class="hw-foot">
+        <span id="hw-shortcut-hint">DRAG ON GRAPH TO ZOOM · SCROLL TO ZOOM · DOUBLE-CLICK OR [R] RESET · [F] EXPAND</span>
+        <span id="hw-status-text">INITIALIZING…</span>
+      </div>
+    </section>
+
+    <section id="proj-deck" class="proj-deck" aria-label="Project Operations">
+      <div class="proj-toolbar">
+        <div class="proj-toolbar-left">
+          <h2 class="proj-toolbar-title">PROJECT OPERATIONS // REPOS &amp; TICKETS</h2>
+          <div id="proj-summary-pills" class="proj-summary-pills"></div>
+        </div>
+        <div class="proj-toolbar-right">
+          <div class="hw-btn-group" role="group" aria-label="Project filter">
+            <button type="button" class="hw-btn is-active" data-proj-filter="all">ALL</button>
+            <button type="button" class="hw-btn" data-proj-filter="open">OPEN TICKETS</button>
+            <button type="button" class="hw-btn" data-proj-filter="code-health">CODE HEALTH</button>
+          </div>
+          <select id="proj-sort" class="proj-sort" aria-label="Sort projects">
+            <option value="open">SORT: OPEN TICKETS</option>
+            <option value="runrate">SORT: RUNRATE / WK</option>
+            <option value="name">SORT: NAME</option>
+          </select>
+          <input id="proj-search" class="proj-search" type="search" placeholder="FILTER REPO / ID…" aria-label="Filter projects">
+        </div>
+      </div>
+      <div id="proj-grid" class="proj-grid">
+        <div class="card col-full"><div class="loading">Syncing Plane tickets and Code Health snapshots…</div></div>
+      </div>
+    </section>
+
+    <div class="sys-attention">
+      ${sectionHead('Fleet attention', '/fleet', 'View fleet')}
+      <div hx-get="/api/overview/fleet" hx-trigger="every 30s" hx-swap="innerHTML">
+        ${fleetGridFragment(db, now, thresholds, { exceptionsOnly: true, excludeHostnames: ['m5'], baselineVersion: gitVersion })}
+      </div>
+
+      ${sectionHead('Service attention', '/services', 'View services')}
+      <div hx-get="/api/services/grid?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
+        ${servicesGridFragment(snapshots, { exceptionsOnly: true })}
+      </div>
+
+      ${findings.length ? `${sectionHead('Findings')}
+      ${findingsFragment(findings)}` : ''}
+
+      ${sectionHead('Deployment attention')}
+      <div hx-get="/api/overview/deploys?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
+        ${deploysGridFragment(versions, { exceptionsOnly: true })}
+      </div>
     </div>
-
-    ${sectionHead('Service attention', '/services', 'View services')}
-    <div hx-get="/api/services/grid?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
-      ${servicesGridFragment(snapshots, { exceptionsOnly: true })}
-    </div>
-
-    ${findings.length ? `${sectionHead('Findings')}
-    ${findingsFragment(findings)}` : ''}
-
-    ${sectionHead('Deployment attention')}
-    <div hx-get="/api/overview/deploys?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
-      ${deploysGridFragment(versions, { exceptionsOnly: true })}
-    </div>`;
+  </div>`;
 
   return pageShell({
-    title: 'Heimdall — Overview',
+    title: 'Heimdall — Command Deck',
     active: '/',
     gitVersion,
     content,
-    head: `<link rel="stylesheet" href="/css/inference.css?v=${esc(gitVersion || 'dev')}">`,
+    charts: false,
+    head: `  <link rel="stylesheet" href="/css/inference.css?v=${v}">
+  <link rel="stylesheet" href="/css/command.css?v=${v}">
+  <script src="/chart.umd.min.js"></script>
+  <script src="/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <script src="/command-deck.js?v=${v}" defer></script>`,
     lastUpdated: true,
   });
 }

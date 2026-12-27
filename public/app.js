@@ -21,11 +21,8 @@
     if (!btn) return;
     var root = document.documentElement;
     var current = root.getAttribute('data-theme');
-    // If unset, infer from the system preference so the first toggle flips visibly.
-    if (!current) {
-      current = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
-        ? 'light' : 'dark';
-    }
+    // Default theme is dark (Nostromo CRT); first toggle switches to light.
+    if (!current) current = 'dark';
     var next = current === 'light' ? 'dark' : 'light';
     root.setAttribute('data-theme', next);
     try { localStorage.setItem('heimdall-theme', next); } catch (e) { /* ignore */ }
