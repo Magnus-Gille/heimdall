@@ -210,9 +210,23 @@ describe('HTTP routes: /api/telemetry/history, /api/command/projects, and /', ()
     assert.equal(res.statusCode, 200);
     assert.match(res.body, /id="hw-console"/);
     assert.match(res.body, /id="proj-deck"/);
-    assert.match(res.body, /\/css\/command\.css/);
+    assert.match(res.body, /\/css\/console\.css/);
+    assert.doesNotMatch(res.body, /chart\.umd/);
     assert.match(res.body, /\/command-deck\.js/);
     assert.doesNotMatch(res.body, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  });
+
+  it('has every element id the client looks up, and serves every asset the page names', async () => {
+    const body = (await app.inject({ method: 'GET', url: '/' })).body;
+    const client = fs.readFileSync(path.join(__dirname, '../public/command-deck.js'), 'utf8');
+    const made = new Set([...client.matchAll(/id="([\w-]+)"/g)].map((m) => m[1]));
+    for (const [, id] of client.matchAll(/\$\('([\w-]+)'\)/g)) {
+      assert.ok(made.has(id) || body.includes(`id="${id}"`), `missing #${id}`);
+    }
+    const css = fs.readFileSync(path.join(__dirname, '../public/css/fonts.css'), 'utf8');
+    const urls = [...body.matchAll(/(?:href|src)="(\/(?:css\/)?[\w.-]+\.(?:css|js))/g)].map((m) => m[1]).concat([...css.matchAll(/url\('([^']+)'\)/g)].map((m) => m[1]));
+    assert.ok(urls.length > 6);
+    for (const url of new Set(urls)) assert.equal((await app.inject({ method: 'GET', url })).statusCode, 200, url);
   });
 
   it('getHardwareTelemetry returns availableHosts for multi-host mode', () => {

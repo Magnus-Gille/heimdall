@@ -8,24 +8,59 @@
 
 :root {
   /* ---------- PRIMITIVES: Nostromo Amber & Phosphor Green ---------------- */
-  --crt-obsidian:     #070a08;
-  --crt-panel:        #0c120e;
-  --crt-panel-raised: #121b15;
-  --crt-grid:         #1c2b21;
-  --crt-grid-strong:  #2d4635;
+  --crt-obsidian:     #040705;
+  --crt-panel:        #080d0a;
+  --crt-panel-raised: #0d1510;
+  --crt-grid:         #1d2c22;
+  --crt-grid-strong:  #35503f;
 
   --crt-amber:        #ffb000;
   --crt-amber-bright: #ffd166;
   --crt-amber-dim:    #b37a00;
   --crt-green:        #38e578;
   --crt-green-bright: #7ef7a8;
-  --crt-cyan:         #4fd1c5;
-  --crt-red:          #ff453a;
-  --crt-slate:        #6b8272;
+  --crt-cyan:         #5ce1e6;
+  --crt-red:          #ff3b30;
+  --crt-slate:        #6f8778;
 
-  --crt-text:         #d7e5d9;
-  --crt-text-muted:   #869e8d;
-  --crt-text-bright:  #f4f7e8;
+  --crt-text:         #cfddd2;
+  --crt-text-muted:   #8aa392;
+  --crt-text-bright:  #f3f6ea;
+
+  /* ---------- CONSOLE (css/console.css: tubes and terminals) -------------- */
+  --crt-screen: var(--crt-obsidian);
+  --crt-well:   var(--crt-panel);
+  --crt-well-2: var(--crt-panel-raised);
+  --crt-line:   var(--crt-grid);
+  --crt-line-strong: var(--crt-grid-strong);
+  --crt-text-dim: var(--crt-slate);     /* 5.2:1 on screen, the darkest legal grey */
+  --crt-green-dim: #1f8a49;
+  --crt-amber-well: #241900;
+  --crt-bone:   #ece7d2;                /* fourth trace */
+  --tty:        #a6ecbd;                /* terminal body text */
+  --trace-temp: var(--crt-amber);
+  --trace-cpu:  var(--crt-green);
+  --trace-ram:  var(--crt-cyan);
+  --trace-h1: var(--crt-amber);         /* host traces: fixed per host */
+  --trace-h2: var(--crt-green);
+  --trace-h3: var(--crt-cyan);
+  --trace-h4: var(--crt-bone);
+  --trace-h5: #e0813a;
+  --grat-major: #24382b;
+  --grat-minor: #35503f;
+  --trace-w: 1.6px;
+  --trace-bloom-w: 6px;
+  --trace-bloom-o: 0.16;
+  --bloom: 0 0 14px color-mix(in srgb, currentColor 38%, transparent);
+  --tex-scan: repeating-linear-gradient(0deg, rgb(120 200 150 / 0.022) 0 1px, transparent 1px 3px);
+  --font-display: 'Michroma', 'Eurostile Extended', 'Microgramma', 'Eurostile', 'Arial', sans-serif;
+  --track-display: 0.09em;
+  --tube-d: 700px;
+  --gauge-d: 128px;
+  --key-d: 54px;
+  --gut-l: 96px;                        /* ribbon and flat scope share these */
+  --gut-r: 148px;
+  --scope-h: 372px;
 
   /* ---------- SEMANTIC (Nostromo dark CRT = default) --------------------- */
   --surface-base:    var(--crt-obsidian);
@@ -64,7 +99,7 @@
   /* Subtle phosphor glow tokens */
   --glow-amber: 0 0 12px rgb(255 176 0 / 0.22);
   --glow-green: 0 0 10px rgb(56 229 120 / 0.22);
-  --glow-red:   0 0 12px rgb(255 69 58 / 0.30);
+  --glow-red:   0 0 12px rgb(255 59 48 / 0.30);
 
   /* ---------- SPACING (4px base) ---------------------------------------- */
   --space-1: 0.25rem;

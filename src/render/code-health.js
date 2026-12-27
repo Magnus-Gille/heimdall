@@ -2,6 +2,7 @@
 
 const { pageShell } = require('./shell');
 const { esc } = require('./util');
+const { roundScopes } = require('./round-scopes');
 const { REPOSITORIES } = require('../code-health/registry');
 const { REJECTION_REASONS } = require('../code-health/collection-status');
 
@@ -22,6 +23,7 @@ const REPO_LABELS = Object.freeze({
   sagascript: 'SagaScript',
   'gille-inference': 'Gille inference',
 });
+const REPO_KEYS = Object.freeze({ sagascript: 'SAGA', 'gille-inference': 'INFER' });
 const STATUS_LABELS = Object.freeze({
   measured: 'Measured',
   unknown: 'Unknown',
@@ -433,18 +435,20 @@ function buildCodeHealthView({
   const selectedModule = module === 'all' || filterModules.includes(module) ? module : 'all';
   const cohortOptions = [...new Set(subjectiveCohorts.filter((item) => typeof item === 'string' && item.length <= 160))].sort();
   const selectedCohort = cohort === 'all' || cohortOptions.includes(cohort) ? cohort : 'all';
-  const scopeSlots = selectedModule === 'all' ? slots : slots.filter((slot) => (slot.scope || 'repository') === selectedModule);
   const nowDate = now instanceof Date ? now : new Date(now);
   const asOf = compactTime(objectiveHistory.as_of) || compactTime(nowDate.toISOString()) || new Date().toISOString();
-  const sections = METRICS.map((metric) => ({
+  const sectionsOf = (from) => METRICS.map((metric) => ({
     id: metric.id,
     label: metric.label,
     unit: metric.unit,
     help: metric.help,
-    slots: scopeSlots.filter((slot) => slot.metric === metric.id)
+    slots: from.filter((slot) => slot.metric === metric.id)
       .slice(0, 40)
       .map((slot) => normalizeObjectiveSlot(slot, metric, asOf, Array.isArray(sprintMarkers) ? sprintMarkers : [])),
   }));
+  // The scopes need every area, to offer the others when one is selected.
+  const everySection = sectionsOf(slots);
+  const sections = selectedModule === 'all' ? everySection : sectionsOf(slots.filter((slot) => (slot.scope || 'repository') === selectedModule));
   const retentionMonths = Number.isSafeInteger(objectiveHistory.retention_months) && objectiveHistory.retention_months > 0
     ? objectiveHistory.retention_months : 6;
   const olderEvidenceMayBeAbsent = days === 365 && retentionMonths < 12;
@@ -470,6 +474,7 @@ function buildCodeHealthView({
     },
     objectiveCollection: objectiveCollectionView(objectiveSource),
     objective: sections,
+    objectiveAllAreas: everySection,
     subjective: summarizeSubjective(subjective, repo.name, resolvedEvidenceRefs, { cohort: selectedCohort }),
     acceptance: {
       producer: 'Read-only stored evidence; no collection is triggered by this view.',
@@ -707,7 +712,8 @@ function codeHealthPage(gitVersion, view) {
   const fixtureNotice = view.subjective.status === 'fixture'
     ? '<p class="ch-callout">Synthetic fixture data is shown for visual acceptance; no producer is enabled here.</p>'
     : '<p class="ch-callout">Stored evidence view; writes are disabled. This page does not trigger live collection.</p>';
-  const content = `<main class="code-health-page">
+  const scopes = roundScopes({ ...view, repositories: registeredRepositories().map((r) => ({ ...r, short: REPO_KEYS[r.name] || r.name.slice(0, 5).toUpperCase() })) });
+  const content = `<main>${scopes}<details class="more"><summary>filters, provenance and full evidence</summary><div class="code-health-page">
     <header class="ch-page-head"><div><p class="ch-eyebrow">Code health · read-only evidence</p><h1>${esc(view.repository.label)}</h1><p>Objective measurements and subjective worker observations remain separate.</p></div><div class="ch-collection-status">${statusBadge(status)}<span>${esc(fresh)}</span></div></header>
     <form class="ch-filters" method="get" action="/code-health"><label>Repository<select name="repo">${repoOptions}</select></label><label>Period<select name="days">${periodOptions}</select></label><label>Module<select name="module">${moduleOptions}</select></label><label>Worker model cohort <span class="ch-muted">(subjective only)</span><select name="cohort">${cohortOptions}</select></label><button type="submit">Apply filters</button></form>
     ${retentionNotice}
@@ -717,13 +723,15 @@ function codeHealthPage(gitVersion, view) {
     <div class="ch-objective-grid">${objectiveSections}</div>
     ${subjectiveSection(view.subjective)}
     <footer class="ch-page-foot">As of ${esc(view.period.asOf)} · ${view.period.requestedDays}-day requested window · no score, ranking, or automatic action.</footer>
-  </main>`;
+  </div></details></main>`;
   return pageShell({
     title: `Heimdall — Code health — ${view.repository.label}`,
     active: '/code-health',
     gitVersion,
     content,
-    head: `  <link rel="stylesheet" href="/css/code-health.css?v=${esc(gitVersion || 'dev')}">`,
+    console: true,
+    head: `  <link rel="stylesheet" href="/css/code-health.css?v=${esc(gitVersion || 'dev')}">
+  <script src="/code-health.js?v=${esc(gitVersion || 'dev')}" defer></script>`,
   });
 }
 

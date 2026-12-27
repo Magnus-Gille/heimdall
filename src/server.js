@@ -182,7 +182,13 @@ const STATIC_FILES = {
   '/css/timeline.css': { file: 'css/timeline.css', ct: 'text/css; charset=utf-8' },
   '/css/tickets.css': { file: 'css/tickets.css', ct: 'text/css; charset=utf-8' },
   '/css/code-health.css': { file: 'css/code-health.css', ct: 'text/css; charset=utf-8' },
-  '/css/command.css': { file: 'css/command.css', ct: 'text/css; charset=utf-8' },
+  '/css/console.css': { file: 'css/console.css', ct: 'text/css; charset=utf-8' },
+  '/css/fonts.css': { file: 'css/fonts.css', ct: 'text/css; charset=utf-8' },
+  '/fonts/michroma-latin-400-normal.woff2': { file: 'fonts/michroma-latin-400-normal.woff2', ct: 'font/woff2' },
+  '/fonts/ibm-plex-mono-latin-400-normal.woff2': { file: 'fonts/ibm-plex-mono-latin-400-normal.woff2', ct: 'font/woff2' },
+  '/fonts/ibm-plex-mono-latin-500-normal.woff2': { file: 'fonts/ibm-plex-mono-latin-500-normal.woff2', ct: 'font/woff2' },
+  '/fonts/ibm-plex-mono-latin-600-normal.woff2': { file: 'fonts/ibm-plex-mono-latin-600-normal.woff2', ct: 'font/woff2' },
+  '/code-health.js': { file: 'code-health.js', ct: 'application/javascript; charset=utf-8' },
   '/app.js': { file: 'app.js', ct: 'application/javascript; charset=utf-8' },
   '/command-deck.js': { file: 'command-deck.js', ct: 'application/javascript; charset=utf-8' },
   '/reader.js': { file: 'reader.js', ct: 'application/javascript; charset=utf-8' },
@@ -194,7 +200,7 @@ for (const [route, { file, ct }] of Object.entries(STATIC_FILES)) {
     try {
       const content = fs.readFileSync(filePath);
       // Vendor JS files are immutable; app CSS changes with deploys
-      const maxAge = file.endsWith('.min.js') ? 86400 * 30 : 3600;
+      const maxAge = file.endsWith('.min.js') || file.endsWith('.woff2') ? 86400 * 30 : 3600;
       reply.header('Content-Type', ct).header('Cache-Control', `public, max-age=${maxAge}`).send(content);
     } catch {
       reply.code(404).send('Not found');
@@ -467,12 +473,14 @@ app.get('/api/summary', async (request, reply) => {
 
 // Dashboard page
 app.get('/', async (request, reply) => {
+  const activeAlerts = getActiveAlerts(db);
   reply.header('Content-Type', 'text/html; charset=utf-8').send(overviewPage(gitVersion, {
     db,
     now: Date.now(),
     thresholds: fleetConfig.thresholds,
     snapshots: snapshotsWithPushedOnly(),
-    alertCount: getActiveAlerts(db).length,
+    alertCount: activeAlerts.length,
+    alerts: activeAlerts,
     versions: getLatestServiceVersions(db),
     overallStatus: computeOverallStatus(db),
   }));
@@ -480,12 +488,14 @@ app.get('/', async (request, reply) => {
 
 // Overview status hero — self-refreshing fragment.
 app.get('/api/overview/status', async (request, reply) => {
+  const activeAlerts = getActiveAlerts(db);
   const status = buildOverviewStatus({
     machines: overviewFleetMachines(
       buildMachines(db, Date.now(), fleetConfig.thresholds, { baselineVersion: gitVersion }),
     ),
     snapshots: snapshotsWithPushedOnly(),
-    alertCount: getActiveAlerts(db).length,
+    alertCount: activeAlerts.length,
+    alerts: activeAlerts,
     versions: getLatestServiceVersions(db),
     overallStatus: computeOverallStatus(db),
   });

@@ -226,7 +226,7 @@ describe('buildOverviewStatus', () => {
 });
 
 describe('overviewStatusFragment', () => {
-  it('renders the nominal banner and KPI counts', () => {
+  it('renders a nominal master lamp and the counts', () => {
     const html = overviewStatusFragment(buildOverviewStatus({
       machines: [{ state: 'online' }],
       snapshots: [snap('a', 'pass')],
@@ -234,29 +234,52 @@ describe('overviewStatusFragment', () => {
     }));
     assert.match(html, /System status/);
     assert.match(html, /nominal/i);
-    assert.match(html, /1\/1/);            // machines online
-    assert.match(html, /Machines online/);
-    assert.match(html, /Active alert/);
+    assert.match(html, /class="lamp l-ok master"/);
+    assert.match(html, /Fleet 1\/1 online/);
+    assert.match(html, /Services 1\/1/);
+    assert.match(html, /No alerts/);
+    assert.doesNotMatch(html, /l-warn|l-crit/);
   });
 
-  it('renders the attention banner when something is broken', () => {
+  it('lights a fault when something is broken', () => {
     const html = overviewStatusFragment(buildOverviewStatus({
       machines: [{ state: 'offline' }],
       snapshots: [],
       alertCount: 1,
     }));
-    assert.match(html, /Attention/i);
-    assert.match(html, /is-crit/);
+    assert.match(html, /class="lamp l-crit master"/);
+    assert.match(html, /1 active alert/);
   });
 
-  it('warns on the Machines online KPI when the only fleet exception is agent drift', () => {
+  it('separates caution from fault by alert severity, and treats unknown severity as a fault', () => {
+    const master = (alerts, overallStatus = null) => overviewStatusFragment(buildOverviewStatus({
+      machines: [], snapshots: [], alertCount: 1, alerts, overallStatus,
+    })).match(/lamp l-(\w+) master/)[1];
+    assert.equal(master([{ severity: 'warning', title: 'Disk 86%' }]), 'warn');
+    assert.equal(master([{ severity: 'critical', title: 'mimir down' }]), 'crit');
+    assert.equal(master(null), 'crit');
+    // computeOverallStatus: 'degraded' is critical, 'attention' is a warning.
+    assert.equal(master([{ severity: 'warning' }], { state: 'attention', reasons: ['x'] }), 'warn');
+    assert.equal(master([{ severity: 'warning' }], { state: 'degraded', reasons: ['NAS unreachable'] }), 'crit');
+  });
+
+  it('names what is wrong and escapes it', () => {
+    const html = overviewStatusFragment(buildOverviewStatus({
+      machines: [{ state: 'offline', hostname: '<nas>' }], snapshots: [snap('mimir', 'fail')], alertCount: 1, alerts: [{ severity: 'critical', title: '<b>x</b>' }],
+    }));
+    assert.match(html, /&lt;nas&gt; offline/);
+    assert.match(html, /mimir down/);
+    assert.doesNotMatch(html, /<b>x<\/b>|<nas>/);
+  });
+
+  it('lights caution on the fleet lamp when the only fleet exception is agent drift', () => {
     const html = overviewStatusFragment(buildOverviewStatus({
       machines: [{ state: 'online', agentVersionState: 'drift' }],
       snapshots: [],
       alertCount: 0,
     }));
-    assert.match(html, /Attention needed/);
-    assert.match(html, /class="kpi-val is-warn">1\/1<\/span><span class="kpi-label">Machines online<\/span>/);
+    assert.match(html, /class="lamp l-warn master"/);
+    assert.match(html, /class="lamp l-warn" href="\/fleet">.*?<b>Fleet 1\/1 online<\/b>/);
   });
 });
 
@@ -398,7 +421,10 @@ describe('GET / (v2 Overview)', () => {
     const res = await app.inject({ method: 'GET', url: '/' });
     assert.equal(res.statusCode, 200);
     assert.ok(res.headers['content-type'].includes('text/html'));
-    assert.match(res.body, /class="nav"/);                 // v2 shell, not v1
+    assert.match(res.body, /class="hd-nav"/);              // console chrome
+    for (const href of ['/reliability', '/timeline', '/projects', '/insights']) {
+      assert.ok(res.body.includes(`href="${href}"`), `${href} stays reachable from the footer`);
+    }
     assert.match(res.body, /href="\/fleet"/);              // v2 nav present
     assert.match(res.body, /href="\/services"/);
     assert.match(res.body, /System status/);               // overview hero
@@ -414,11 +440,10 @@ describe('GET / (v2 Overview)', () => {
     assert.match(res.body, /hx-get="\/api\/overview\/deploys\?mode=exceptions"/);
   });
 
-  it('puts the basic M5 view first and links to models and details', async () => {
+  it('keeps the M5 usage view and its link to models and details', async () => {
     const res = await app.inject({ method: 'GET', url: '/' });
     assert.match(res.body, /href="\/services\/m5-gateway"[^>]*>Models and details/);
     assert.match(res.body, /css\/inference\.css/);
-    assert.ok(res.body.indexOf('M5 inference') < res.body.indexOf('System status'));
   });
 
   it('renders the Deployments section inline (no standalone detail page)', async () => {
@@ -489,12 +514,11 @@ describe('GET /api/overview/status', () => {
     assert.match(res.body, /System status/);
   });
 
-  it('wraps the hero in a grid so the refresh swap keeps the DOM shape stable', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/overview/status' });
-    // The initial page embeds grid([hero]); the refresh must do the same so the
-    // .col-full card always has a .grid parent (no layout shift on swap).
-    assert.match(res.body, /class="grid"/);
-    assert.match(res.body, /col-full/);
+  it('returns the same shape as the first render, so the refresh does not shift the page', async () => {
+    const part = (await app.inject({ method: 'GET', url: '/api/overview/status' })).body;
+    const page = (await app.inject({ method: 'GET', url: '/' })).body;
+    assert.match(part, /^<div class="lamps" role="status"/);
+    assert.match(page, /id="cmd-lamps"[^>]*hx-get="\/api\/overview\/status"[^>]*><div class="lamps" role="status"/);
   });
 
   it('keeps the canonical M5 node out of Overview fleet attention but not the Fleet page', async () => {
