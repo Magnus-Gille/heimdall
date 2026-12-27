@@ -71,14 +71,14 @@ describe('acknowledgement vs overall status', () => {
   });
 });
 
-describe('alert channel failure is visible without the channel (HEIM-117)', () => {
-  const { getAlertDeliveryTrouble, markCriticalAlertNotificationFailed } = require('../src/db');
+describe('alert channel failure is visible without the channel (HEIM-118)', () => {
+  const { getAlertDeliveryTrouble, markCriticalAlertNotificationFailed, markCriticalAlertNotificationSent } = require('../src/db');
 
   it('reports nothing while delivery works', () => {
     const db = tmpDb();
     createAlert(db, 'h', 'engine', 'critical', 'Boom', 'd');
     assert.equal(getAlertDeliveryTrouble(db), null);
-    assert.ok(!computeOverallStatus(db).reasons.some((r) => /Alert channel/.test(r)));
+    assert.ok(!computeOverallStatus(db).reasons.some((r) => /Alerts not delivered/.test(r)));
   });
 
   it('flags a critical alert whose delivery failed twice and puts it first', () => {
@@ -92,7 +92,7 @@ describe('alert channel failure is visible without the channel (HEIM-117)', () =
     assert.equal(t.lastError, 'ratatoskr-http-401');
     const { state, reasons } = computeOverallStatus(db);
     assert.equal(state, 'degraded');
-    assert.match(reasons[0], /Alert channel failing: 1 critical alert could not be delivered \(ratatoskr-http-401\)/);
+    assert.match(reasons[0], /Alerts not delivered: ratatoskr-http-401 \(1 critical\)/);
   });
 
   it('clears when the alert is resolved or finally delivered', () => {
@@ -100,7 +100,24 @@ describe('alert channel failure is visible without the channel (HEIM-117)', () =
     const id = createAlert(db, 'h', 'engine', 'critical', 'Boom', 'd');
     markCriticalAlertNotificationFailed(db, id, 'timeout', '2999-01-01T00:00:00Z');
     markCriticalAlertNotificationFailed(db, id, 'timeout', '2999-01-01T00:00:00Z');
-    db.prepare("UPDATE alerts SET notification_last_error = NULL, notification_sent_at = '2026-01-01T00:00:00Z' WHERE id = ?").run(id);
+    markCriticalAlertNotificationSent(db, id, '2026-01-01T00:00:00Z');
+    assert.equal(getAlertDeliveryTrouble(db), null);
+    const id2 = createAlert(db, 'h', 'engine', 'critical', 'Two', 'd');
+    markCriticalAlertNotificationFailed(db, id2, 'timeout', '2999-01-01T00:00:00Z');
+    markCriticalAlertNotificationFailed(db, id2, 'timeout', '2999-01-01T00:00:00Z');
+    assert.equal(getAlertDeliveryTrouble(db).count, 1);
+    db.prepare('UPDATE alerts SET resolved_at = ? WHERE id = ?').run('2026-01-02T00:00:00Z', id2);
+    assert.equal(getAlertDeliveryTrouble(db), null);
+  });
+
+  it('does not count a failed reminder once the alert was acknowledged', () => {
+    const db = tmpDb();
+    const id = createAlert(db, 'h', 'engine', 'critical', 'Three', 'd');
+    markCriticalAlertNotificationSent(db, id, '2026-01-01T00:00:00Z');
+    markCriticalAlertNotificationFailed(db, id, 'timeout', '2999-01-01T00:00:00Z');
+    markCriticalAlertNotificationFailed(db, id, 'timeout', '2999-01-01T00:00:00Z');
+    assert.equal(getAlertDeliveryTrouble(db).count, 1);
+    acknowledgeAlert(db, id);
     assert.equal(getAlertDeliveryTrouble(db), null);
   });
 });

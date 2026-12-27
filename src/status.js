@@ -15,11 +15,11 @@ function computeOverallStatus(db) {
 
   // 0. The alarm channel itself. A critical alert that cannot be delivered is
   // invisible everywhere except here, so this goes first (the overview shows the
-  // first reason) and cannot depend on the channel that is failing (HEIM-117).
+  // first reason) and cannot depend on the channel that is failing (HEIM-118).
   const delivery = getAlertDeliveryTrouble(db);
   if (delivery) {
     hasCritical = true;
-    reasons.push(`Alert channel failing: ${delivery.count} critical alert${delivery.count > 1 ? 's' : ''} could not be delivered (${delivery.lastError})`);
+    reasons.push(`Alerts not delivered: ${delivery.lastError} (${delivery.count} critical)`);
   }
 
   // 1. Check active alerts. Overall status reflects ALL active alerts, including

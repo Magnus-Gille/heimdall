@@ -842,6 +842,7 @@ function getAlertDeliveryTrouble(db) {
       AND severity = 'critical'
       AND notification_attempts >= 2
       AND notification_last_error IS NOT NULL
+      AND NOT (notification_sent_at IS NOT NULL AND acknowledged = 1)
     GROUP BY notification_last_error
     ORDER BY n DESC
   `).all();
@@ -857,6 +858,7 @@ function markCriticalAlertNotificationSent(db, id, sentAt) {
   db.prepare(`
     UPDATE alerts
     SET notification_sent_at = ?,
+        notification_attempts = 0,
         notification_last_error = NULL,
         notification_next_attempt_at = NULL
     WHERE id = ?
