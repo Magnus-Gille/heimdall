@@ -14,7 +14,7 @@
 | What your repo needs | Integration surface | Where it appears in Heimdall |
 |---|---|---|
 | Objective code quality trends (complexity, unused, coverage, CI 1st-attempt, regressions) | GitHub Actions artifact (`.github/workflows/code-health.yml`) + hash-pinned registry in Heimdall | `/code-health?repo=<name>`, `/` project manifest, `/api/code-health` |
-| End-to-end readiness probes from a runtime host | `POST /api/synthetic-journeys` (closed v1 JSON + per-producer Bearer token) | `/reliability`, `/api/alerts` (on fail / objective breach) |
+| End-to-end readiness probes from a runtime host | `POST /api/synthetic-journeys` (closed v1 JSON + per-producer Bearer token) | `/reliability`, `/api/alerts` (on fail, objective breach, or 30m silence for `gateway-model-readiness`) |
 | Custom status/number/table panels pushed from timers or services | `POST /api/panels` (typed panel schema: `GET /api/panels/schema`) | `/services/<name>`, `/api/panels` |
 | Project card with Plane tickets + runrate + deploy drift | `PLANE_TO_REPO` in `src/project-cards.js` + `heimdall.config.json` / Grimnir `services.json` | `/` project manifest, `/tickets`, `/api/command/projects` |
 | Reading Heimdall state from an AI agent | `GET /api/agent/brief?format=md\|json` and `GET /api/code-health?repo=<name>&days=90` | Tailnet `http://huginmunin:3033` (no interactive login) |
@@ -30,31 +30,32 @@ Heimdall pulls objective snapshots read-only from GitHub Actions artifacts produ
 Heimdall fails closed: only repositories hash-pinned in its registry are collected.
 
 1. **In your repository:**
-   - Add `.github/workflows/code-health.yml` emitting an artifact conforming to the frozen v1 schema (`src/code-health/contract/docs/code-health-objective-v1.schema.json`).
+   - Add `.github/workflows/code-health.yml` emitting a ZIP artifact conforming to the frozen v1 schema (`src/code-health/contract/docs/code-health-objective-v1.schema.json`). See **Section 1.6 (Producer Recipe)** below.
    - Commit a slot registry (e.g. `slots.json`, see `src/code-health/registries/gille-inference/slots.json` as reference) declaring `slot_ref`, `metric`, `language`, `platform`, `freshness_hours`/`freshness_days`, and `scope_version`.
 2. **In Heimdall:**
    - Copy the slot registry under `src/code-health/registries/<repo>/`.
    - Register the repo in `src/code-health/registry.js` (`REPOSITORIES` + `loadExpectedSlots()`).
+   - If the producer emits auxiliary files in the ZIP, allowlist them in `PRODUCER_AUXILIARY_FILES` in `src/code-health/artifact.js`.
    - Update `src/code-health/registries/provenance.json` (`revision`, `source_git_blob`, `sha256`) and update `REGISTRY_PROVENANCE_SHA256` in `src/code-health/registry.js`.
    - Deploy Heimdall via Grimnir before expecting new artifacts to be admitted.
 
-### 1.2 Changing a metric definition (`scope_version` bump)
-Whenever a metric's definition changes (for example splitting a CI workflow or changing
-a coverage inventory):
-
-1. Bump `scope_version` in your repo's `slots.json` (e.g. `main-push-ci-v1` → `main-push-ci-v2`) and update `expected_job_refs` / `workflow_config_digest` in your producer.
-2. **Update Heimdall's pinned registry and deploy Heimdall BEFORE publishing artifacts with the new `scope_version`.** Otherwise Heimdall rejects the artifact (`admission-rejected`) because `scope_version` does not match the registered slot.
-3. **Graph continuity:** `series_key` is derived from `scope_version`, `scope_digest`, and `config_digest` (`src/code-health/store.js`). Changing `scope_version` automatically creates a new `series_key` — the round scope chart lifts the pen and starts a clean new series without blending old and new definitions.
+### 1.2 Changing a workflow vs. changing `scope_version`
+- **Workflow / config change only (no Heimdall registry change needed):**
+  Editing a CI workflow file produces a new `config_digest` (or `scope_digest`), which automatically creates a new `series_key` (`src/code-health/store.js`) and starts a clean new curve segment — **with the same `scope_version` and zero Heimdall registry change** (verified in production with `gille-inference` run `52163907379`).
+- **Changing the metric's declared scope/definition (`scope_version` bump):**
+  Only bump `scope_version` (e.g. `main-push-ci-v1` → `main-push-ci-v2`) when the metric's declared scope itself changes. In that case, **update Heimdall's pinned registry and deploy Heimdall BEFORE publishing artifacts with the new `scope_version`**, otherwise Heimdall rejects the artifact (`admission-rejected`).
 
 ### 1.3 Partial / unqualified `unused_candidates`
-You do **not** need to change the Grimnir contract to report an incomplete static graph:
+Per the Code Health v1 contract, an `unqualified` candidate count **must not be presented as a complete total or a better/worse trend**:
 
 - Emit `status: "measured"` with `graph_status: "unqualified"` and `graph_qualification_ref: null`.
 - Partition invariant enforced by the validator:
   `validated_count + false_positive_count + uncertain_count === candidate_count`
   (put unvalidated items in `uncertain_count` with `owner_validation_refs: []`).
-- Record excluded dynamic call sites in `population.excluded_refs` and bump `scope_version`.
-- Heimdall displays these clearly as `<N> candidates · unqualified graph`.
+- **Heimdall labeling (`HEIM-119` PR #137 & `HEIM-121` PR #139):**
+  - Round scopes (`/code-health`) keep `"unqualified graph"` beside the count and render a neutral `"raw change"` (never better/worse or ok/warn trend coloring).
+  - Project cards (`/`) and `/api/agent/brief` carry `unused_candidates_graph_status` (`qualified` / `unqualified` / `mixed`, failing closed to `unqualified` when missing).
+- **Do you need to bump `scope_version`?** **No** — if the registered scope (e.g. `knip-consumer-audited-v2`) has not changed and you are simply moving from `status: "unknown"` to `status: "measured"` with `graph_status: "unqualified"`, no `scope_version` bump or Heimdall registry update is required. Only bump `scope_version` if the declared file/tool scope itself changes.
 - **When a Grimnir contract change IS required:** only if you want a new payload field or a new `graph_status` enum value (the schema sets `additionalProperties: false`).
 
 ### 1.4 `confirmed_regressions` without Git version tags
@@ -78,6 +79,127 @@ The v1 contract does **not** require Git tags. Deployed commits (for example M5 
 - **API:** `GET http://huginmunin:3033/api/code-health?repo=<name>` → `objectiveCollection`:
   `status`, `lastRejectionCode`, `lastRejectionAt`, `rejectedRuns`, `supersededRejectedRuns`, `lastAdmittedRunAt`.
 - **Alerts:** Individual rejections are retried every cycle for 24h without paging immediately. If rejections block fresh admissions past the repo's shortest registered `freshness` cap (e.g. **48h** for `gille-inference`), `src/code-health-alerts.js` automatically raises a `warning` alert (`Code health evidence stale: <repo>`) and resolves it once a newer run is admitted.
+
+### 1.6 Producer Recipe — How to Generate the CI Artifact ZIP
+
+Heimdall's artifact parser (`src/code-health/artifact.js`) enforces a closed ZIP layout
+(limits: max **25 MB** archive, **8 MB** per file, **500** entries, standard store/deflate,
+no symlinks, no `..`, no unknown files).
+
+#### Required ZIP members
+```text
+manifest.json
+evidence-index.json
+snapshots/objective.json          # one or more snapshot JSON files listed in manifest.json
+evidence/<producer-files>.json    # optional supporting files referenced by evidence-index.json
+```
+
+#### Minimal `manifest.json` (exact keys required)
+```json
+{
+  "contract_version": "1.0",
+  "repo_owner": "Magnus-Gille",
+  "repo_name": "your-repo",
+  "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+  "snapshots": ["snapshots/objective.json"],
+  "evidence_index": "evidence-index.json"
+}
+```
+
+#### Minimal `evidence-index.json` (exact keys required)
+Every `ref:...` appearing inside a snapshot (other than top-level `snapshot_id`) MUST resolve in `evidence-index.json`:
+```json
+{
+  "version": "1.0",
+  "refs": {
+    "ref:slot-complex-functions": { "kind": "artifact-file", "path": "evidence/complexity.json" },
+    "ref:github-run-123456-attempt-1": { "kind": "external-ref", "description": "GitHub Actions run 123456 attempt 1" }
+  }
+}
+```
+
+#### Minimal `snapshots/objective.json` skeleton
+Validate locally against `src/code-health/contract/docs/code-health-objective-v1.schema.json`
+and `src/code-health/contract/scripts/lib/code-health-objective.mjs` before uploading:
+```json
+{
+  "contract_version": "1.0",
+  "snapshot_id": "ref:snap-20261227-01234567",
+  "supersedes_ref": null,
+  "correction_ref": null,
+  "repository": { "owner": "Magnus-Gille", "name": "your-repo" },
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "observed_at": "2026-12-27T12:00:00Z",
+  "metrics": {
+    "complex_functions": {
+      "slot_ref": "ref:slot-complex-functions",
+      "status": "measured",
+      "observed_at": "2026-12-27T12:00:00Z",
+      "unit": "functions",
+      "source": {
+        "run_ref": "ref:github-run-123456-attempt-1",
+        "attempt": 1,
+        "tool": { "name": "eslint-complexity", "version": "1.0.0" },
+        "metric_version": "objective-metrics-v1",
+        "scope_version": "repo-functions-v1",
+        "config_digest": { "algorithm": "sha256", "value": "<64-hex>" },
+        "scope_digest": { "algorithm": "sha256", "value": "<64-hex>" },
+        "feature_refs": []
+      },
+      "population": null,
+      "payload": {
+        "algorithm": "cyclomatic-complexity-v1",
+        "threshold": 15,
+        "eligible_functions": 120,
+        "above_threshold_functions": 4
+      }
+    },
+    "unused_candidates": { "slot_ref": "ref:slot-unused-candidates", "status": "unknown", "reason": "not-collected", "observed_at": "2026-12-27T12:00:00Z", "unit": "candidates", "source": null, "population": null, "payload": null },
+    "coverage": { "slot_ref": "ref:slot-coverage", "status": "unknown", "reason": "not-collected", "observed_at": "2026-12-27T12:00:00Z", "unit": "lines", "source": null, "population": null, "payload": null },
+    "ci_first_attempt": { "slot_ref": "ref:slot-ci-first-attempt", "status": "unknown", "reason": "not-collected", "observed_at": "2026-12-27T12:00:00Z", "unit": "runs", "source": null, "population": null, "payload": null },
+    "confirmed_regressions": { "slot_ref": "ref:slot-confirmed-regressions", "status": "unknown", "reason": "not-collected", "observed_at": "2026-12-27T12:00:00Z", "unit": "regressions", "source": null, "population": null, "payload": null }
+  }
+}
+```
+
+#### Typical producer tools per metric (Node / TypeScript reference)
+- **`complex_functions`**: AST / ESLint `complexity` rule over eligible source files (`cyclomatic-complexity-v1` or `cognitive-complexity-v1`).
+- **`unused_candidates`**: `knip` (or language equivalent) — emit `graph_status: "unqualified"` unless dynamic entrypoints are proven covered.
+- **`coverage`**: `node --test --experimental-test-coverage` / `c8` / `vitest --coverage` against the declared source inventory (`clean_profiles: true`).
+- **`ci_first_attempt`**: `gh api repos/<owner>/<repo>/actions/runs?branch=main&event=push` over a 28-day half-open window (`window_end - window_start === 28d`), reading attempt-1 job conclusions.
+- **`confirmed_regressions`**: `status: "unknown", reason: "not-collected"` until a complete 14-day release cohort has been reviewed by `owning-maintainer`.
+
+#### Workflow skeleton (`.github/workflows/code-health.yml`)
+```yaml
+name: Code Health
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  code-health:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate objective code-health bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/generate-code-health.mjs --out dist/code-health
+      - uses: actions/upload-artifact@v4
+        with:
+          name: code-health-objective
+          path: dist/code-health
+          retention-days: 30
+```
+
+*(Reference implementations live in `Magnus-Gille/gille-inference` and `Magnus-Gille/sagascript`.)*
 
 ---
 
@@ -118,7 +240,9 @@ For producer-owned end-to-end readiness checks (e.g. `gateway-model-readiness` o
 - **Alerting behavior (`src/synthetic-journeys.js`):**
   - Fresh `outcome: "fail"` → `critical` alert (resolves on next fresh `pass`).
   - 24h objective breach (success rate or p95 > latency target, minimum 12 samples) → `warning` alert.
-  - **Silence / missing reports:** once age exceeds `max_age_seconds`, `/reliability` marks the journey `stale` / `unknown`, but **no alert is raised on missing reports alone**.
+  - **Silence / missing reports (`HEIM-120`, PR #138):**
+    - `gateway-model-readiness` has `silenceAfterMinutes: 30` — raises a **`warning` alert after 30 minutes** without an accepted report, and resolves once a fresh report is accepted.
+    - Journeys without a configured `silenceAfterMinutes` mark as `stale` / `unknown` on `/reliability` once age exceeds `max_age_seconds` without firing a silence alert.
 
 ---
 
