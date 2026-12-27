@@ -258,6 +258,7 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
         display: metricDisplay(metric.id, point),
         revision: shortRevision(point.commit),
         segment: segmentIndex,
+        graphStatus: metric.id === 'unused_candidates' ? (point.payload?.graph_status ?? null) : null,
       };
     })
     .filter(Boolean);
