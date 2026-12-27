@@ -129,7 +129,29 @@
       "critical_after_intervals": 12
     }
   },
-  "panel_freshness": {},
+  "panel_freshness": {
+    "munin/nas-backup": {
+      "description": "Munin DB copy to NAS (munin-backup.timer, pushes pass and fail)",
+      "expected_interval_hours": 24,
+      "warning_after_intervals": 1.5,
+      "critical_after_intervals": 2,
+      "host": "control-node"
+    },
+    "munin/offsite": {
+      "description": "Munin encrypted offsite backup (munin-offsite.timer, pushes pass and fail)",
+      "expected_interval_hours": 24,
+      "warning_after_intervals": 1.5,
+      "critical_after_intervals": 2,
+      "host": "control-node"
+    },
+    "mimir/offsite": {
+      "description": "Mimir encrypted offsite backup (mimir-offsite.timer, pushes pass and fail)",
+      "expected_interval_hours": 24,
+      "warning_after_intervals": 1.5,
+      "critical_after_intervals": 2,
+      "host": "nas"
+    }
+  },
   "disk_volumes": {
     "disk_used_pct_sd": {
       "purpose": "general",
