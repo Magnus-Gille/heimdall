@@ -61,6 +61,79 @@
 .ch-row-head h3, .ch-subjective h3 { margin: 0; color: var(--text-bright); font-size: var(--text-sm); }
 .ch-source { margin: 2px 0 0; color: var(--text-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .ch-value { margin: var(--space-3) 0; color: var(--text-bright); font-size: var(--text-lg); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ---------- Nostromo inline SVG trend charts ----------------------------- */
+.ch-chart-box {
+  margin: var(--space-2) 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: #050806;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  --ch-stroke: var(--accent);
+}
+[data-theme="light"] .ch-chart-box {
+  background: #fdfcf8;
+}
+.ch-chart-box.is-green { --ch-stroke: var(--status-ok); }
+.ch-chart-box.is-amber { --ch-stroke: var(--accent); }
+.ch-chart-box.is-red   { --ch-stroke: var(--status-crit); }
+
+.ch-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+}
+.ch-chart-meta { color: var(--text-muted); }
+.ch-chart-delta {
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-overlay);
+}
+.ch-chart-delta.is-ok   { color: var(--status-ok); background: var(--status-ok-bg); }
+.ch-chart-delta.is-warn { color: var(--status-warn); background: var(--status-warn-bg); }
+.ch-chart-delta.is-flat { color: var(--text-muted); }
+
+.ch-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.ch-grid-line {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.ch-axis-label {
+  fill: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.ch-chart-line {
+  fill: none;
+  stroke: var(--ch-stroke);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ch-chart-area {
+  fill: color-mix(in srgb, var(--ch-stroke) 15%, transparent);
+  stroke: none;
+}
+.ch-chart-dot {
+  fill: var(--ch-stroke);
+  stroke: #050806;
+  stroke-width: 1.2;
+}
+.ch-chart-dot:hover {
+  r: 5;
+}
 .ch-reason { margin: var(--space-2) 0; color: var(--status-warn); font-size: var(--text-xs); }
 .ch-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1) var(--space-3); margin: var(--space-2) 0 0; }
 .ch-pair { min-width: 0; display: flex; justify-content: space-between; gap: var(--space-2); border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); padding-top: var(--space-1); font-size: var(--text-xs); }
