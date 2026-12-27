@@ -124,7 +124,7 @@ describe('syncNasAlert (HEIM-117)', () => {
     db.close();
   });
 
-  it('leaves the alert alone while degraded (host answers, probes partly fail)', () => {
+  it('resolves the alert when degraded (host answers, some probes fail)', () => {
     const db = tmpDb();
     syncNasAlert(db, STATES.UNREACHABLE, 'ping failed');
     syncNasAlert(db, STATES.DEGRADED, 'x');

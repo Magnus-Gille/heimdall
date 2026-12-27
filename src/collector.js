@@ -261,9 +261,11 @@ async function run() {
       logEvent(db, 'nas', 'system', 'critical', 'NAS host unreachable (ping failed)', null, 'collector');
       console.log('  NAS: unreachable (ping failed)');
     } else {
+      let sshCollected = false;
       try {
         const sshOutput = collectRemoteViaSSH(SSH_KEY, NAS_IP);
         const parsed = parseSSHOutput(sshOutput);
+        sshCollected = true;
         const nasEvidence = classifyRemoteProbePayload(sshOutput, parsed, Date.now());
         const rows = [];
         let failures = 0;
@@ -316,7 +318,6 @@ async function run() {
           console.log(`  NAS: ${rows.length} metrics collected (healthy)`);
         } else if (total === 0 || failures >= total) {
           recordState(db, STATES.DEGRADED, 'All probes failed');
-          syncNasAlert(db, STATES.DEGRADED);
           logEvent(db, 'nas', 'system', 'error',
             'NAS SSH succeeded but all probes failed', null, 'collector');
           console.log('  NAS: degraded (all probes failed)');
@@ -398,7 +399,8 @@ async function run() {
         recordProbe('nas', { status: 'failure', observedAt: Date.now() });
         collectorLastError = `nas: ${sshErr.message}`;
         recordState(db, STATES.SSH_BROKEN, sshErr.message);
-        syncNasAlert(db, STATES.SSH_BROKEN, sshErr.message);
+        // Only SSH/parse failures count; a throw in later threshold/backup checks must not page.
+        if (!sshCollected) syncNasAlert(db, STATES.SSH_BROKEN, sshErr.message);
         logEvent(db, 'nas', 'system', 'error',
           'NAS reachable but SSH collection failed', sshErr.message, 'collector');
         console.log('  NAS: SSH broken -', sshErr.message);
