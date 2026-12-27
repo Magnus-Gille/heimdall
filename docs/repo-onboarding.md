@@ -194,7 +194,7 @@ jobs:
         run: node scripts/generate-code-health.mjs --out dist/code-health
       - uses: actions/upload-artifact@v4
         with:
-          name: code-health-objective
+          name: code-health-v1
           path: dist/code-health
           retention-days: 30
 ```
