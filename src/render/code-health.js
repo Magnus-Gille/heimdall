@@ -156,7 +156,7 @@ function metricDisplay(metricName, point) {
   const payload = point && point.payload;
   if (!payload || typeof payload !== 'object') return null;
   if (metricName === 'complex_functions') return `${payload.above_threshold_functions} above threshold / ${payload.eligible_functions} eligible`;
-  if (metricName === 'unused_candidates') return `${payload.candidate_count} candidates · ${payload.graph_status === 'unqualified' ? 'unqualified graph' : 'qualified graph'}`;
+  if (metricName === 'unused_candidates') return `${payload.candidate_count} candidates · ${payload.graph_status === 'qualified' ? 'qualified graph' : 'unqualified graph'}`;
   if (metricName === 'coverage') {
     const percent = Number.isFinite(payload.covered) && Number.isFinite(payload.eligible) && payload.eligible > 0
       ? ` (${Math.round((payload.covered / payload.eligible) * 100)}%)` : '';
