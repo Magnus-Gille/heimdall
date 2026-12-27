@@ -829,6 +829,30 @@ function getPendingCriticalAlertNotifications(db, nowIso, limit = 3) {
   `).all(reminderCutoffIso, nowIso, limit);
 }
 
+/**
+ * Critical alerts the notification channel keeps failing to deliver (two or
+ * more failed attempts, last attempt still an error). When this is non-empty
+ * the alarm channel itself is broken, which must be visible without the channel.
+ */
+function getAlertDeliveryTrouble(db) {
+  const rows = db.prepare(`
+    SELECT notification_last_error AS error, COUNT(*) AS n, MIN(created_at) AS since
+    FROM alerts
+    WHERE resolved_at IS NULL
+      AND severity = 'critical'
+      AND notification_attempts >= 2
+      AND notification_last_error IS NOT NULL
+    GROUP BY notification_last_error
+    ORDER BY n DESC
+  `).all();
+  if (rows.length === 0) return null;
+  return {
+    count: rows.reduce((sum, r) => sum + r.n, 0),
+    lastError: rows[0].error,
+    since: rows.map((r) => r.since).sort()[0],
+  };
+}
+
 function markCriticalAlertNotificationSent(db, id, sentAt) {
   db.prepare(`
     UPDATE alerts
@@ -1579,6 +1603,7 @@ module.exports = {
   acknowledgeAlert,
   resolveAlertById,
   getPendingCriticalAlertNotifications,
+  getAlertDeliveryTrouble,
   REMINDER_INTERVAL_MS,
   markCriticalAlertNotificationSent,
   markCriticalAlertNotificationFailed,

@@ -70,3 +70,37 @@ describe('acknowledgement vs overall status', () => {
     assert.ok(result.reasons.some((r) => r.includes('Collector run evidence invalid')));
   });
 });
+
+describe('alert channel failure is visible without the channel (HEIM-117)', () => {
+  const { getAlertDeliveryTrouble, markCriticalAlertNotificationFailed } = require('../src/db');
+
+  it('reports nothing while delivery works', () => {
+    const db = tmpDb();
+    createAlert(db, 'h', 'engine', 'critical', 'Boom', 'd');
+    assert.equal(getAlertDeliveryTrouble(db), null);
+    assert.ok(!computeOverallStatus(db).reasons.some((r) => /Alert channel/.test(r)));
+  });
+
+  it('flags a critical alert whose delivery failed twice and puts it first', () => {
+    const db = tmpDb();
+    const id = createAlert(db, 'h', 'engine', 'critical', 'Boom', 'd');
+    markCriticalAlertNotificationFailed(db, id, 'ratatoskr-http-401', '2999-01-01T00:00:00Z');
+    assert.equal(getAlertDeliveryTrouble(db), null, 'one failure is a blip');
+    markCriticalAlertNotificationFailed(db, id, 'ratatoskr-http-401', '2999-01-01T00:00:00Z');
+    const t = getAlertDeliveryTrouble(db);
+    assert.equal(t.count, 1);
+    assert.equal(t.lastError, 'ratatoskr-http-401');
+    const { state, reasons } = computeOverallStatus(db);
+    assert.equal(state, 'degraded');
+    assert.match(reasons[0], /Alert channel failing: 1 critical alert could not be delivered \(ratatoskr-http-401\)/);
+  });
+
+  it('clears when the alert is resolved or finally delivered', () => {
+    const db = tmpDb();
+    const id = createAlert(db, 'h', 'engine', 'critical', 'Boom', 'd');
+    markCriticalAlertNotificationFailed(db, id, 'timeout', '2999-01-01T00:00:00Z');
+    markCriticalAlertNotificationFailed(db, id, 'timeout', '2999-01-01T00:00:00Z');
+    db.prepare("UPDATE alerts SET notification_last_error = NULL, notification_sent_at = '2026-01-01T00:00:00Z' WHERE id = ?").run(id);
+    assert.equal(getAlertDeliveryTrouble(db), null);
+  });
+});

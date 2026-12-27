@@ -16,7 +16,7 @@ try {
   }
 } catch { /* env file not present */ }
 const { resolveRuntimeVersion } = require('./version');
-const { openDatabase, getLatestMetrics, getMetricHistoryWithRollup, getRecentEvents, searchEvents, getActiveAlerts, getUnacknowledgedAlerts, acknowledgeAlert, getLatestServiceVersions, getDriftHistory, getLastCollectionTime, getProcessSnapshot, isValidMetricHost, getMaintenanceExecutionResult } = require('./db');
+const { openDatabase, getLatestMetrics, getMetricHistoryWithRollup, getRecentEvents, searchEvents, getActiveAlerts, getUnacknowledgedAlerts, acknowledgeAlert, getLatestServiceVersions, getDriftHistory, getLastCollectionTime, getProcessSnapshot, isValidMetricHost, getMaintenanceExecutionResult, getAlertDeliveryTrouble } = require('./db');
 const { alertsPage, alertsListFragment, alertsCountBadge } = require('./render/alerts');
 const { handleAlertIngest } = require('./alert-ingest');
 const { handlePanelIngest, PANEL_SCHEMA_DOC } = require('./panel-ingest');
@@ -253,6 +253,7 @@ app.get('/api/status', async (request, reply) => {
   const nasMetrics = getLatestMetrics(db, 'nas');
   const nasState = getState(db);
   const alerts = getActiveAlerts(db);
+  const alertDeliveryTrouble = getAlertDeliveryTrouble(db);
   const events = getRecentEvents(db, 10);
   const versions = getLatestServiceVersions(db);
   const tasks = readHuginTasks();
@@ -307,6 +308,7 @@ app.get('/api/status', async (request, reply) => {
     mcp,
     hugin_heartbeat: heartbeat,
     alerts,
+    alert_delivery_trouble: alertDeliveryTrouble,
     deploy: versions,
     tasks,
     recent_events: events,
