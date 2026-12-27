@@ -318,3 +318,68 @@ describe('journey history, objectives, alerts, and rendering', () => {
 });
 
 module.exports = { outcome, NOW };
+
+describe('journey silence alert (HEIM-120)', () => {
+  const { evaluateJourneySilence } = require('../src/synthetic-journeys');
+  const J = 'gateway-model-readiness';
+  const KEY = `journey:${J}:silence`;
+  const T0 = Date.parse('2026-09-03T08:00:00Z');
+  const silent = (db) => getActiveAlerts(db).filter((a) => a.dedup_key === KEY);
+
+  it('stays off until the first report has arrived', () => {
+    const db = tmpDb();
+    assert.equal(evaluateJourneySilence(db, J, { now: T0 + 6 * 3600_000 }).state, 'off');
+    assert.equal(silent(db).length, 0);
+    db.close();
+  });
+
+  it('warns after 30 min counted from the last received report, and not before', () => {
+    const db = tmpDb();
+    insertSyntheticJourney(db, outcome(J), new Date(T0).toISOString());
+    evaluateJourneyAlerts(db, J, { now: T0 + 29 * 60_000 });
+    assert.equal(silent(db).length, 0);
+    evaluateJourneyAlerts(db, J, { now: T0 + 31 * 60_000 });
+    const a = silent(db);
+    assert.equal(a.length, 1);
+    assert.equal(a[0].severity, 'warning');
+    // Re-asserted, not duplicated, while still silent.
+    evaluateJourneyAlerts(db, J, { now: T0 + 40 * 60_000 });
+    assert.equal(silent(db).length, 1);
+    db.close();
+  });
+
+  it('uses the receive clock, not the producer observed_at', () => {
+    const db = tmpDb();
+    insertSyntheticJourney(db, outcome(J, { observed_at: '2026-09-03T07:00:00Z', started_at: '2026-09-03T06:59:59Z' }), new Date(T0).toISOString());
+    evaluateJourneyAlerts(db, J, { now: T0 + 10 * 60_000 });
+    assert.equal(silent(db).length, 0);
+    db.close();
+  });
+
+  it('clears at the next evaluation after a new report and at ingest', () => {
+    const db = tmpDb();
+    insertSyntheticJourney(db, outcome(J), new Date(T0).toISOString());
+    evaluateJourneyAlerts(db, J, { now: T0 + 45 * 60_000 });
+    assert.equal(silent(db).length, 1);
+    insertSyntheticJourney(db, outcome(J, { attempt_id: 'next-1', observed_at: '2026-09-03T08:44:00Z', started_at: '2026-09-03T08:43:59Z' }), new Date(T0 + 44 * 60_000).toISOString());
+    evaluateJourneyAlerts(db, J, { now: T0 + 46 * 60_000 });
+    assert.equal(silent(db).length, 0);
+
+    evaluateJourneyAlerts(db, J, { now: T0 + 120 * 60_000 });
+    assert.equal(silent(db).length, 1);
+    const res = ingestSyntheticJourney(db, {
+      body: outcome(J, { attempt_id: 'next-2', observed_at: '2026-09-03T10:00:00Z', started_at: '2026-09-03T09:59:59Z' }),
+      tokens: { 'gille-inference': 'tok' }, authHeader: 'Bearer tok', now: T0 + 120 * 60_000,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(silent(db).length, 0);
+    db.close();
+  });
+
+  it('does not apply to journeys without a declared silence window', () => {
+    const db = tmpDb();
+    insertSyntheticJourney(db, outcome('heimdall-munin-read'), new Date(T0).toISOString());
+    assert.equal(evaluateJourneySilence(db, 'heimdall-munin-read', { now: T0 + 6 * 3600_000 }).state, 'off');
+    db.close();
+  });
+});
