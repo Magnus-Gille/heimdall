@@ -8,12 +8,18 @@ const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
 const REGISTRY_ROOT = path.join(ROOT, 'registries');
 const CONTRACT_PROVENANCE_SHA256 = '0175eda1b69f9392978d7263fc0c4b5dc3d2482baf0c5fab4edbee060dfa931a';
-const REGISTRY_PROVENANCE_SHA256 = 'd0af62f0bf159478dcba2762d4685143da3227b10f63ac3fe36c6866bf7ae8cc';
+const REGISTRY_PROVENANCE_SHA256 = '3a43b55cff76afad6ccbadb86bffde66ba6466fdecf80a4993186bcd4c3c6f86';
 const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'gille-inference', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'sagascript', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'munin-memory', workflowPath: '.github/workflows/code-health.yml' }),
+  // `branch` is the repository's default branch the collector admits runs from; omitted means 'main'.
+  Object.freeze({ owner: 'Magnus-Gille', name: 'tokenatlas', workflowPath: '.github/workflows/code-health.yml', branch: 'master' }),
 ]);
+
+function sourceBranch(source) {
+  return source.branch ?? 'main';
+}
 
 function sha256(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
@@ -86,6 +92,7 @@ function loadExpectedSlots() {
 
   const gilleSlots = loadFlatSlots(REPOSITORIES[0]);
   const muninSlots = loadFlatSlots(REPOSITORIES[2]);
+  const tokenatlasSlots = loadFlatSlots(REPOSITORIES[3]);
 
   const saga = readJson(path.join(REGISTRY_ROOT, 'sagascript/code-health-producer-v1.json'));
   if (saga.repository?.owner !== 'Magnus-Gille' || saga.repository?.name !== 'sagascript' || saga.contract_version !== '1.0'
@@ -115,6 +122,7 @@ function loadExpectedSlots() {
     ['gille-inference', { source: REPOSITORIES[0], slots: gilleSlots }],
     ['sagascript', { source: REPOSITORIES[1], slots: sagaSlots }],
     ['munin-memory', { source: REPOSITORIES[2], slots: muninSlots }],
+    ['tokenatlas', { source: REPOSITORIES[3], slots: tokenatlasSlots }],
   ]);
   for (const value of byRepository.values()) {
     value.slots = value.slots.map((slot) => Object.freeze({ ...slot, feature_refs: Object.freeze([...(slot.feature_refs ?? [])]) }));
@@ -132,4 +140,4 @@ function sourceForRepository(owner, name) {
   return EXPECTED_SLOTS.get(name)?.source ?? null;
 }
 
-module.exports = { REPOSITORIES, EXPECTED_SLOTS, sourceForRepository, CONTRACT_ROOT };
+module.exports = { REPOSITORIES, EXPECTED_SLOTS, sourceForRepository, sourceBranch, CONTRACT_ROOT };

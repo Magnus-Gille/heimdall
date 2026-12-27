@@ -23,6 +23,14 @@
       "local_path": "registries/munin-memory/slots.json",
       "source_git_blob": "6d815a4b945f316ec105c7b0d880609b461e17ab",
       "sha256": "c9b67c7f7b5077d83f3768258cc6619d8cc76cb116542ca7a196d5a31a23b3c8"
+    },
+    {
+      "repository": "Magnus-Gille/tokenatlas",
+      "revision": "e9cc76f36c27241db6dc3cbdf3d0a39aedd460e6",
+      "source_path": "docs/code-health/slots.json",
+      "local_path": "registries/tokenatlas/slots.json",
+      "source_git_blob": "1b7d6968f9208203cfbfe06f23a9541995d6afdd",
+      "sha256": "b31917ea03ef908ba3011bfeaec1de5deb45fd8814959a99563322a56c1f2cd7"
     }
   ]
 }

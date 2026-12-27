@@ -1,0 +1,167 @@
+'use strict';
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { REPOSITORIES, EXPECTED_SLOTS, sourceBranch } = require('../src/code-health/registry');
+const { parseObjectiveArtifact } = require('../src/code-health/artifact');
+const { validateTransportMetadata } = require('../src/code-health/objective-collector');
+
+const SHA = 'e9cc76f36c27241db6dc3cbdf3d0a39aedd460e6';
+const RUN_ID = 123;
+const NOW = '2026-12-27T20:00:00Z';
+const SLOTS = [
+  ['unused_candidates', 'ref:slot-unused-candidates', 'candidates'],
+  ['coverage', 'ref:slot-coverage', 'lines'],
+  ['ci_first_attempt', 'ref:slot-ci-first-attempt', 'runs'],
+  ['confirmed_regressions', 'ref:slot-confirmed-regressions', 'regressions'],
+];
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function zipStored(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let localOffset = 0;
+  for (const [name, content] of entries) {
+    const nameBytes = Buffer.from(name);
+    const body = Buffer.isBuffer(content) ? content : Buffer.from(content);
+    const crc = crc32(body);
+    const local = Buffer.alloc(30 + nameBytes.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(body.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    nameBytes.copy(local, 30);
+    localParts.push(local, body);
+
+    const central = Buffer.alloc(46 + nameBytes.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(0x0314, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(body.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(0x81a40000, 38);
+    central.writeUInt32LE(localOffset, 42);
+    nameBytes.copy(central, 46);
+    centralParts.push(central);
+    localOffset += local.length + body.length;
+  }
+  const centralDirectory = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(localOffset, 16);
+  return Buffer.concat([...localParts, centralDirectory, end]);
+}
+
+// Mirrors the tokenatlas producer (scripts/code_health/produce.py): only complex_functions is measured.
+function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID, attemptValue = 1 } = {}) {
+  const runRef = `ref:collection-gha-${RUN_ID}-attempt-1-${runRefSuffix}`;
+  const digest = (c) => ({ algorithm: 'sha256', value: c.repeat(64) });
+  const metrics = {
+    complex_functions: {
+      slot_ref: 'ref:slot-complex-functions', status: 'measured', observed_at: NOW, unit: 'functions',
+      source: {
+        run_ref: runRef, attempt: 1, tool: { name: 'python-ast-complexity', version: 'ast-3.12' },
+        language: 'python', platform: 'linux-x64', feature_refs: [], metric_version: 'objective-metrics-v1',
+        scope_version: 'py-package-functions-v1', config_digest: digest('a'), scope_digest: digest('b'),
+      },
+      population: { included_refs: ['ref:inventory-python-functions'], excluded_refs: ['ref:scope-tests-and-lambdas'] },
+      payload: { algorithm: 'cyclomatic-complexity-v1', threshold: 15, eligible_functions: 100, above_threshold_functions: 7 },
+      reason: null,
+    },
+  };
+  for (const [metric, slotRef, unit] of SLOTS) {
+    metrics[metric] = { slot_ref: slotRef, status: 'unknown', reason: 'not-collected', observed_at: NOW, unit, source: null, population: null, payload: null };
+  }
+  const refs = {
+    'ref:slot-complex-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+    'ref:inventory-python-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+    'ref:scope-tests-and-lambdas': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+    [runRef]: { kind: 'github-run', run_id: runIdValue, attempt: attemptValue },
+  };
+  for (const [, slotRef] of SLOTS) refs[slotRef] = { kind: 'artifact-file', path: 'evidence/complexity.json' };
+  return zipStored([
+    ['manifest.json', JSON.stringify({
+      contract_version: '1.0', repo_owner: 'Magnus-Gille', repo_name: 'tokenatlas', commit_sha: SHA,
+      snapshots: ['snapshots/objective.json'], evidence_index: 'evidence-index.json',
+    })],
+    ['evidence-index.json', JSON.stringify({ version: '1.0', refs })],
+    ['snapshots/objective.json', JSON.stringify({
+      contract_version: '1.0', snapshot_id: `ref:snap-20261227-${SHA.slice(0, 8)}-${RUN_ID}-1`,
+      supersedes_ref: null, correction_ref: null, repository: { owner: 'Magnus-Gille', name: 'tokenatlas' },
+      commit: SHA, observed_at: NOW, metrics,
+    })],
+    ['evidence/complexity.json', JSON.stringify({ algorithm: 'cyclomatic-complexity-v1', threshold: 15, files: 3, eligible_functions: 100, above_threshold_functions: 7 })],
+  ]);
+}
+
+const provenance = { repositoryOwner: 'Magnus-Gille', repositoryName: 'tokenatlas', headSha: SHA, runId: RUN_ID, attempt: 1 };
+
+describe('tokenatlas code-health registration', () => {
+  it('is registered with five slots and master as its default branch', () => {
+    const source = REPOSITORIES.find((item) => item.name === 'tokenatlas');
+    assert.equal(source.workflowPath, '.github/workflows/code-health.yml');
+    assert.equal(sourceBranch(source), 'master');
+    assert.equal(EXPECTED_SLOTS.get('tokenatlas').slots.length, 5);
+  });
+
+  it('keeps main as the default branch of the other repositories', () => {
+    for (const name of ['gille-inference', 'sagascript']) {
+      assert.equal(sourceBranch(REPOSITORIES.find((item) => item.name === name)), 'main');
+    }
+  });
+
+  it('admits a transport run from master only for tokenatlas', () => {
+    const source = REPOSITORIES.find((item) => item.name === 'tokenatlas');
+    const candidate = (branch) => ({
+      workflow: { path: source.workflowPath },
+      run: { repository_owner: 'Magnus-Gille', repository_name: 'tokenatlas', branch, event: 'schedule', status: 'completed', id: RUN_ID, attempt: 1, head_sha: SHA, created_at: NOW },
+      artifact: { id: 9, name: 'code-health-v1', size_in_bytes: 1000, created_at: NOW, workflow_run_id: RUN_ID, workflow_run_attempt: 1 },
+    });
+    assert.equal(validateTransportMetadata(candidate('master'), source).runId, RUN_ID);
+    assert.throws(() => validateTransportMetadata(candidate('main'), source), /source gate/);
+  });
+});
+
+describe('tokenatlas artifact admission', () => {
+  it('parses the producer bundle with only complex_functions measured', async () => {
+    const parsed = await parseObjectiveArtifact(tokenatlasBundle(), provenance);
+    const metrics = parsed.snapshots[0].metrics;
+    assert.equal(metrics.complex_functions.status, 'measured');
+    for (const [metric] of SLOTS) assert.equal(metrics[metric].status, 'unknown');
+  });
+
+  it('rejects a run reference that is not bound to the authenticated run', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ runRefSuffix: 'knip' }), provenance), /not bound to authenticated workflow run/);
+  });
+
+  it('rejects a GitHub run evidence entry whose run_id is a string', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ runIdValue: String(RUN_ID) }), provenance), /GitHub run evidence is malformed/);
+  });
+
+  it('rejects GitHub run evidence that names a different run_id than the authenticated run', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ runIdValue: RUN_ID + 1 }), provenance), /GitHub run evidence is not bound to the authenticated workflow run/);
+  });
+
+  it('rejects GitHub run evidence that names a different attempt than the authenticated run', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ attemptValue: 2 }), provenance), /GitHub run evidence is not bound to the authenticated workflow run/);
+  });
+});
