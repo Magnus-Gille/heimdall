@@ -138,6 +138,7 @@ function buildAgentBrief({
       ci_first_attempt_pct: p.codeHealth?.ciFirstAttemptPct ?? null,
       complex_above: p.codeHealth?.complexAbove ?? null,
       unused_candidates: p.codeHealth?.unusedCandidates ?? null,
+      unused_candidates_graph_status: p.codeHealth?.unusedGraphStatus ?? null,
       confirmed_regressions: p.codeHealth?.confirmedRegressions ?? null,
     },
     deploy: p.deploy ? {
