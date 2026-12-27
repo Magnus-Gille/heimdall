@@ -151,3 +151,28 @@ the public contract payload.
 | POST returns 401 | Confirm `FLEET_TOKEN` matches this host's producer record in Heimdall's host-owned ingest registry |
 | hostname wrong on server | Set `HOSTNAME=<name>` in config.env |
 | Service is skipped or won't start on Pi | Manually place a mode-`0600` `config.env` on the target as described in §3a, rerun the deploy script, then check `systemctl --user status heimdall-agent` and `journalctl --user -u heimdall-agent` |
+
+## SSH host certificate check (HEIM-115)
+
+`ssh_host_cert_check.py` is a host-local, read-only check for hosts enrolled in
+Brokkr's SSH host CA (`runbooks/ssh-host-ca.md`). It reads the certificates named by
+`sshd -T` (`hostcertificate`), parses `ssh-keygen -L`/`-l`, and reports:
+
+| State | When |
+|---|---|
+| `warn` | 45 days or less remain; or no certificate on a host run with `--expect-certificate` |
+| `fail` | 14 days or less remain; expired; or the certificate key matches no live `HostKey` |
+| `not_enrolled` | no certificate configured and none expected (no alarm) |
+
+```bash
+sudo python3 agent/ssh_host_cert_check.py --expect-certificate        # prints one JSON line
+sudo HEIMDALL_HUB_URL=https://heimdall.example/api/panels HEIMDALL_FLEET_TOKEN=... \
+  python3 agent/ssh_host_cert_check.py --expect-certificate --push --panel ssh-host-certificate-host1
+```
+
+`sshd -T` needs root. Output is content-blind (state, short code, integer days, booleans,
+count; no names, principals, serials, fingerprints or paths). `--push` posts one `status`
+panel (service `brokkr` by default, a distinct `--panel` id per host); `not_enrolled`
+hosts push nothing. Exit code: 0 ok/not enrolled, 1 warn, 2 fail. Tailscale SSH hosts
+are out of scope. Scheduling it (for example a daily timer) is a host change and is not
+done by this repository.
