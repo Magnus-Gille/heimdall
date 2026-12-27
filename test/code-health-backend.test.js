@@ -528,6 +528,32 @@ describe('code-health objective backend', () => {
     }), /scope registry differs from the pinned producer registry/);
   });
 
+  it('registers the whole-codebase gille-inference coverage scope as its own series (HEIM-116)', async () => {
+    const coverage = EXPECTED_SLOTS.get('gille-inference').slots.find((slot) => slot.metric === 'coverage');
+    assert.equal(coverage.scope_version, 'repo-typescript-lines-v2');
+    const runId = 817;
+    const provenance = {
+      repositoryOwner: 'Magnus-Gille', repositoryName: 'gille-inference', headSha: COMMIT,
+      runId, attempt: 1, artifactCreatedAt: '2026-10-10T10:02:00Z',
+    };
+    const parsed = await parseObjectiveArtifact(makeObjectiveArchive('gille-inference', runId), provenance);
+    assert.equal(parsed.snapshots[0].metrics.coverage.source.scope_version, 'repo-typescript-lines-v2');
+
+    // An artifact still declaring the retired v1 scope is not admitted under the v2 registry.
+    const v1Snapshot = clone(parsed.snapshots[0]);
+    v1Snapshot.metrics.coverage.source.scope_version = 'code-health-401-selected-typescript-scope-v1';
+    const v1Entries = [...parseZipArchive(makeObjectiveArchive('gille-inference', runId)).files.entries()].map(([name, bytes]) => [
+      name, name === 'snapshots/0.json' ? JSON.stringify(v1Snapshot) : bytes,
+    ]);
+    await assert.rejects(parseObjectiveArtifact(zipStored(v1Entries), provenance));
+
+    // Samples with the two scope versions never share a series key, so history is not bridged.
+    const contract = await require('../src/code-health/contract').loadContract();
+    const v2Key = contract.seriesKey(contract.objectiveSchema, parsed.snapshots[0], 'coverage');
+    const v1Key = contract.seriesKey(contract.objectiveSchema, v1Snapshot, 'coverage');
+    assert.notEqual(v1Key, v2Key);
+  });
+
   it('pins the current Saga main-push CI cohort scope', () => {
     assert.equal(
       sagaRegistry.scopes.find((scope) => scope.name === 'ci-release').slots.ci_first_attempt.scope_version,
