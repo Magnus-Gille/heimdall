@@ -8,7 +8,7 @@ const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
 const REGISTRY_ROOT = path.join(ROOT, 'registries');
 const CONTRACT_PROVENANCE_SHA256 = '0175eda1b69f9392978d7263fc0c4b5dc3d2482baf0c5fab4edbee060dfa931a';
-const REGISTRY_PROVENANCE_SHA256 = '09e7fd239503f30d556c09453bee9207a6d607c99d33f2bb809ecba75f03950d';
+const REGISTRY_PROVENANCE_SHA256 = '1e3c25a651d78e9d6bd6e4ab968fa8e4384543f93604dedb37acfc5e21747a22';
 const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'gille-inference', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'sagascript', workflowPath: '.github/workflows/code-health.yml' }),

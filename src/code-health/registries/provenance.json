@@ -18,11 +18,11 @@
     },
     {
       "repository": "Magnus-Gille/tokenatlas",
-      "revision": "422380ffdaf5daf906f39b0e5410add9b837d559",
+      "revision": "e9cc76f36c27241db6dc3cbdf3d0a39aedd460e6",
       "source_path": "docs/code-health/slots.json",
       "local_path": "registries/tokenatlas/slots.json",
-      "source_git_blob": "0e8144432c7a4651b9105c40cb62a159f6cecfa0",
-      "sha256": "f5f6ab3705353a83550a8541384009a59a7d0b3318ff7046cc8b768ab13b7eff"
+      "source_git_blob": "1b7d6968f9208203cfbfe06f23a9541995d6afdd",
+      "sha256": "b31917ea03ef908ba3011bfeaec1de5deb45fd8814959a99563322a56c1f2cd7"
     }
   ]
 }

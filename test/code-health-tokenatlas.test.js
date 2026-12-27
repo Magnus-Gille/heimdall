@@ -6,7 +6,7 @@ const { REPOSITORIES, EXPECTED_SLOTS, sourceBranch } = require('../src/code-heal
 const { parseObjectiveArtifact } = require('../src/code-health/artifact');
 const { validateTransportMetadata } = require('../src/code-health/objective-collector');
 
-const SHA = '422380ffdaf5daf906f39b0e5410add9b837d559';
+const SHA = 'e9cc76f36c27241db6dc3cbdf3d0a39aedd460e6';
 const RUN_ID = 123;
 const NOW = '2026-12-27T20:00:00Z';
 const SLOTS = [
