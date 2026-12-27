@@ -223,6 +223,27 @@ describe('buildOverviewStatus', () => {
     assert.equal(s.fleetDrift, 1);
     assert.equal(s.allHealthy, false);
   });
+  it('treats unrecognized alert severity as crit and surfaces the most severe alert title', () => {
+    const unknown = buildOverviewStatus({
+      machines: [{ state: 'online' }],
+      snapshots: [],
+      alertCount: 1,
+      alerts: [{ severity: 'weird', title: 'Mystery alert' }],
+    });
+    assert.equal(unknown.alertSeverity, 'crit');
+
+    const mixed = buildOverviewStatus({
+      machines: [{ state: 'online' }],
+      snapshots: [],
+      alertCount: 2,
+      alerts: [
+        { severity: 'warning', title: 'Newer warning' },
+        { severity: 'critical', title: 'Older critical' },
+      ],
+    });
+    assert.equal(mixed.alertSeverity, 'crit');
+    assert.equal(mixed.alertTitle, 'Older critical');
+  });
 });
 
 describe('overviewStatusFragment', () => {

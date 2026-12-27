@@ -25,16 +25,25 @@ function glass(fill = '#07100b') {
 const day = (t) => { const d = new Date(t); return `${String(d.getUTCDate()).padStart(2, '0')} ${MON[d.getUTCMonth()]}`; };
 const chord = (y) => Math.sqrt(Math.max(0, 440 * 440 - (y - 500) * (y - 500)));
 
+const MAX_TICKS = 20;
+
 function scale(values, percent) {
   const a = Math.min(...values);
   const b = Math.max(...values);
-  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((s) => (b - a) / s <= 2.6) || Math.ceil((b - a) / 3);
+  const span = b - a;
+  let step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((s) => span / s <= 2.6) || Math.ceil(span / 3);
+  if (!Number.isFinite(step) || step <= 0) step = 1;
   const lo = Math.max(0, Math.floor((a - step * 0.3) / step) * step);
   let hi = Math.ceil((b + step * 0.3) / step) * step;
   if (percent) hi = Math.min(100, hi);
   if (hi <= lo) hi = lo + step;
   const ticks = [];
-  for (let v = lo; v <= hi; v += step) ticks.push(v);
+  for (let v = lo; v <= hi && ticks.length < MAX_TICKS; ) {
+    ticks.push(v);
+    const next = v + step;
+    if (!Number.isFinite(next) || next <= v) break;
+    v = next;
+  }
   return { lo, hi, ticks };
 }
 

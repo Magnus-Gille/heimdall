@@ -545,7 +545,9 @@ describe('objective collection status banner', () => {
       await statusApp.ready();
       const response = await statusApp.inject({ method: 'GET', url: '/api/code-health?repo=gille-inference' });
       assert.equal(response.statusCode, 200);
-      const collection = response.json().objectiveCollection;
+      const apiBody = response.json();
+      assert.equal('objectiveAllAreas' in apiBody, false);
+      const collection = apiBody.objectiveCollection;
       assert.equal(collection.status, 'rejected');
       assert.equal(collection.lastRejectionCode, 'artifact-size-mismatch');
       assert.equal(collection.lastRejectionAt, '2026-10-10T11:50:00.000Z');
