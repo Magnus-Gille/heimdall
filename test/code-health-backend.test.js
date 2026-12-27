@@ -545,7 +545,7 @@ describe('code-health objective backend', () => {
     const v1Entries = [...parseZipArchive(makeObjectiveArchive('gille-inference', runId)).files.entries()].map(([name, bytes]) => [
       name, name === 'snapshots/0.json' ? JSON.stringify(v1Snapshot) : bytes,
     ]);
-    await assert.rejects(parseObjectiveArtifact(zipStored(v1Entries), provenance));
+    await assert.rejects(parseObjectiveArtifact(zipStored(v1Entries), provenance), /differs from registered scope: ref:slot-coverage/);
 
     // Samples with the two scope versions never share a series key, so history is not bridged.
     const contract = await require('../src/code-health/contract').loadContract();
