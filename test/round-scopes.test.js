@@ -58,7 +58,7 @@ describe('roundScopes', () => {
   it('keeps the unqualified-graph label and claims no improvement for unused candidates (HEIM-119)', () => {
     const pts = [point('2026-11-10T00:00:00.000Z', 20, { graphStatus: 'unqualified' }), point('2026-12-10T00:00:00.000Z', 17, { graphStatus: 'unqualified' })];
     const html = roundScopes(view({ unused_candidates: [slot('repository', pts, { value: '17 candidates · unqualified graph' })] }));
-    assert.match(html, /17 candidates · unqualified graph/);
+    assert.match(html, />17 candidates · unqualified graph<\/p>/);
     assert.match(html, />−3 raw change, unqualified graph</);
     assert.doesNotMatch(html, /better|worse|is-ok|is-warn/);
     const qualified = roundScopes(view({ unused_candidates: [slot('repository', pts.map((p) => ({ ...p, graphStatus: 'qualified' })), { value: '17 candidates · qualified graph' })] }));

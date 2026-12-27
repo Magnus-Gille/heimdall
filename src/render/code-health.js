@@ -622,7 +622,8 @@ function renderTrendChart(metric, slot) {
 
   const delta = Number((last.value - first.value).toFixed(1));
   const deltaSign = delta > 0 ? '+' : '';
-  const deltaCls = delta === 0 ? 'is-flat'
+  // An unqualified dead-code graph cannot headline an improvement trend (contract), so the change stays neutral.
+  const deltaCls = delta === 0 || last.graphStatus === 'unqualified' ? 'is-flat'
     : ((last.lowerIsBetter ? delta < 0 : delta > 0) ? 'is-ok' : 'is-warn');
   const accent = metricAccentClass(metric.id);
 
