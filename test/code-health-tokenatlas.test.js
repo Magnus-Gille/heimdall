@@ -72,7 +72,7 @@ function zipStored(entries) {
 }
 
 // Mirrors the tokenatlas producer (scripts/code_health/produce.py): only complex_functions is measured.
-function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID } = {}) {
+function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID, attemptValue = 1 } = {}) {
   const runRef = `ref:collection-gha-${RUN_ID}-attempt-1-${runRefSuffix}`;
   const digest = (c) => ({ algorithm: 'sha256', value: c.repeat(64) });
   const metrics = {
@@ -95,7 +95,7 @@ function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID } =
     'ref:slot-complex-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
     'ref:inventory-python-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
     'ref:scope-tests-and-lambdas': { kind: 'artifact-file', path: 'evidence/complexity.json' },
-    [runRef]: { kind: 'github-run', run_id: runIdValue, attempt: 1 },
+    [runRef]: { kind: 'github-run', run_id: runIdValue, attempt: attemptValue },
   };
   for (const [, slotRef] of SLOTS) refs[slotRef] = { kind: 'artifact-file', path: 'evidence/complexity.json' };
   return zipStored([
@@ -155,5 +155,13 @@ describe('tokenatlas artifact admission', () => {
 
   it('rejects a GitHub run evidence entry whose run_id is a string', async () => {
     await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ runIdValue: String(RUN_ID) }), provenance), /GitHub run evidence is malformed/);
+  });
+
+  it('rejects GitHub run evidence that names a different run_id than the authenticated run', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ runIdValue: RUN_ID + 1 }), provenance), /GitHub run evidence is not bound to the authenticated workflow run/);
+  });
+
+  it('rejects GitHub run evidence that names a different attempt than the authenticated run', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ attemptValue: 2 }), provenance), /GitHub run evidence is not bound to the authenticated workflow run/);
   });
 });

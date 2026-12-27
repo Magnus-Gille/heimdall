@@ -244,7 +244,7 @@ function collectSnapshotReferences(snapshot, output = new Set()) {
   return output;
 }
 
-function validateEvidenceIndex(evidenceIndex, snapshots, fileNames, repository) {
+function validateEvidenceIndex(evidenceIndex, snapshots, fileNames, repository, provenance) {
   exactKeys(evidenceIndex, ['version', 'refs'], 'evidence index');
   if (evidenceIndex.version !== '1.0' || !evidenceIndex.refs || typeof evidenceIndex.refs !== 'object' || Array.isArray(evidenceIndex.refs)) {
     throw new Error('artifact evidence index is invalid');
@@ -273,6 +273,10 @@ function validateEvidenceIndex(evidenceIndex, snapshots, fileNames, repository) 
       exactKeys(evidence, ['kind', 'run_id', 'attempt'], 'GitHub run evidence');
       if (!Number.isSafeInteger(evidence.run_id) || evidence.run_id < 1
         || !Number.isSafeInteger(evidence.attempt) || evidence.attempt < 1) throw new Error('GitHub run evidence is malformed');
+      // tokenatlas only: run evidence must name the authenticated run and attempt.
+      if (repository.name === 'tokenatlas' && (evidence.run_id !== provenance.runId || evidence.attempt !== provenance.attempt)) {
+        throw new Error('GitHub run evidence is not bound to the authenticated workflow run');
+      }
     } else throw new Error('artifact evidence kind is unsupported');
   }
   if (repository.name === 'sagascript') {
@@ -371,7 +375,7 @@ async function parseObjectiveArtifact(bytes, provenance) {
     snapshots.push(snapshot);
   }
   const evidenceIndex = readJsonFile(files, manifest.evidence_index);
-  const referencedFiles = validateEvidenceIndex(evidenceIndex, snapshots, files, repository);
+  const referencedFiles = validateEvidenceIndex(evidenceIndex, snapshots, files, repository, provenance);
   const allowedFiles = new Set(['manifest.json', 'evidence-index.json', ...snapshotPaths, ...referencedFiles]);
   for (const auxiliaryPath of PRODUCER_AUXILIARY_FILES[repository.name] ?? []) {
     if (files.has(auxiliaryPath)) allowedFiles.add(auxiliaryPath);
