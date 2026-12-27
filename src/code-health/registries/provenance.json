@@ -2,11 +2,11 @@
   "sources": [
     {
       "repository": "Magnus-Gille/gille-inference",
-      "revision": "d376ae0ae2d07f06b37e9daceb9ef06f5945bfaf",
+      "revision": "00a1fda2c119805548b36854d9888c8e542e4d8b",
       "source_path": "research/code-health-402/slots.json",
       "local_path": "registries/gille-inference/slots.json",
-      "source_git_blob": "7e5775a7d6ab460885caa75c4b0fc49f2a1948be",
-      "sha256": "66659ba09bbb2ef3de0bcd410115c9b62c84baced1fb9ccb43abd97597994546"
+      "source_git_blob": "8e83722785d981655ee33bae72928ab1a31e0f42",
+      "sha256": "ddb1e35a4f32b3b26f7bf1f7fcd3252a1c956331ff0a97e4a6a636eab6064340"
     },
     {
       "repository": "Magnus-Gille/sagascript",
