@@ -114,7 +114,7 @@ function mergeSegments(segments) {
 function buildAvailabilitySegments(timestampsMs, fromMs, toMs, opts = {}) {
   const alwaysOn = opts.alwaysOn !== false && opts.alwaysOn !== 0;
   const spanMs = Math.max(1, toMs - fromMs);
-  const longRange = spanMs > 7 * 24 * 3600 * 1000;
+  const longRange = opts.resolution === 'hourly' || spanMs > 7 * 24 * 3600 * 1000;
 
   const baseStaleMs = (opts.staleAfterS ?? opts.stale_after_s ?? LIVENESS_DEFAULTS.staleAfterS) * 1000;
   const baseOfflineMs = (opts.offlineAfterS ?? opts.offline_after_s ?? LIVENESS_DEFAULTS.offlineAfterS) * 1000;
@@ -232,38 +232,52 @@ function aliasNamesForHost(hostname, aliases = {}) {
 
 /**
  * Fetch sorted sample timestamps (epoch ms) for a host across [fromIso, toIso].
- * Uses `fleet_metrics` for raw windows, falling back to `metrics` / `metrics_rollup`
- * for long windows or SSH-collected hosts.
+ * Uses indexed `fleet_metrics(hostname, timestamp)` for raw windows, and
+ * SQL-bucketed hourly timestamps (`metrics_rollup` + hourly GROUP BY) for
+ * long/older windows so 30d/90d queries stay bounded and never stall the loop.
  */
-function getHostSampleTimestamps(db, hostname, fromIso, toIso, aliases = {}) {
+function getHostSampleTimestamps(db, hostname, fromIso, toIso, aliases = {}, opts = {}) {
   const names = aliasNamesForHost(hostname, aliases);
   const placeholders = names.map(() => '?').join(', ');
-  const spanMs = Date.parse(toIso) - Date.parse(fromIso);
+  const useHourly = opts.resolution === 'hourly';
 
-  const fleetRows = db.prepare(`
-    SELECT received_at AS ts FROM fleet_metrics
-    WHERE hostname IN (${placeholders}) AND received_at >= ? AND received_at <= ?
-    ORDER BY received_at ASC
-  `).all(...names, fromIso, toIso);
-
-  let stamps = fleetRows.map((r) => Date.parse(r.ts)).filter(Number.isFinite);
-
-  // For long windows (>7d) or hosts without fleet_metrics, supplement with metrics/rollup
-  if (spanMs > 7 * 24 * 3600 * 1000 || stamps.length === 0) {
-    const metricRows = db.prepare(`
-      SELECT DISTINCT timestamp AS ts FROM metrics
-      WHERE host IN (${placeholders}) AND timestamp >= ? AND timestamp <= ?
-      ORDER BY timestamp ASC
-    `).all(...names, fromIso, toIso);
+  let stamps;
+  if (useHourly) {
     const rollupRows = db.prepare(`
       SELECT DISTINCT bucket AS ts FROM metrics_rollup
       WHERE host IN (${placeholders}) AND period = 'hourly' AND bucket >= ? AND bucket <= ?
       ORDER BY bucket ASC
     `).all(...names, fromIso, toIso);
-    stamps = stamps.concat(
-      metricRows.map((r) => Date.parse(r.ts)).filter(Number.isFinite),
-      rollupRows.map((r) => Date.parse(r.ts)).filter(Number.isFinite),
-    );
+    const metricHourly = db.prepare(`
+      SELECT DISTINCT strftime('%Y-%m-%dT%H:00:00Z', timestamp) AS ts FROM metrics
+      WHERE host IN (${placeholders}) AND timestamp >= ? AND timestamp <= ?
+      ORDER BY ts ASC
+    `).all(...names, fromIso, toIso);
+    const fleetHourly = db.prepare(`
+      SELECT DISTINCT strftime('%Y-%m-%dT%H:00:00Z', timestamp) AS ts FROM fleet_metrics
+      WHERE hostname IN (${placeholders}) AND timestamp >= ? AND timestamp <= ?
+      ORDER BY ts ASC
+    `).all(...names, fromIso, toIso);
+    stamps = rollupRows
+      .concat(metricHourly, fleetHourly)
+      .map((r) => Date.parse(r.ts))
+      .filter(Number.isFinite);
+  } else {
+    const fleetRows = db.prepare(`
+      SELECT timestamp AS ts FROM fleet_metrics
+      WHERE hostname IN (${placeholders}) AND timestamp >= ? AND timestamp <= ?
+      ORDER BY timestamp ASC
+    `).all(...names, fromIso, toIso);
+    stamps = fleetRows.map((r) => Date.parse(r.ts)).filter(Number.isFinite);
+
+    if (stamps.length === 0) {
+      const metricRows = db.prepare(`
+        SELECT DISTINCT timestamp AS ts FROM metrics
+        WHERE host IN (${placeholders}) AND timestamp >= ? AND timestamp <= ?
+        ORDER BY timestamp ASC
+      `).all(...names, fromIso, toIso);
+      stamps = metricRows.map((r) => Date.parse(r.ts)).filter(Number.isFinite);
+    }
   }
 
   stamps.sort((a, b) => a - b);
@@ -304,6 +318,9 @@ function getHardwareTelemetry(db, opts = {}) {
 
   const targetPoints = Math.max(40, Math.min(MAX_POINTS, Number(points) || DEFAULT_POINTS));
   const window = parseTimeWindow({ range, from, to, now });
+  // Match getMetricHistoryWithRollup's 7d seam: anything reaching >= 7d ago uses hourly rollups.
+  const sevenDaysAgoMs = Date.now() - 7 * 24 * 3600 * 1000;
+  const resolution = window.fromMs <= sevenDaysAgoMs + 60 * 1000 ? 'hourly' : 'raw';
   const allMachines = buildMachines(db, now, thresholds, { baselineVersion })
     .filter((m) => isActiveMachine(m) || !m.aliasOf);
 
@@ -312,9 +329,10 @@ function getHardwareTelemetry(db, opts = {}) {
     : allMachines;
 
   const hosts = selected.map((m) => {
-    const timestamps = getHostSampleTimestamps(db, m.hostname, window.fromIso, window.toIso, aliases);
+    const timestamps = getHostSampleTimestamps(db, m.hostname, window.fromIso, window.toIso, aliases, { resolution });
     const availability = buildAvailabilitySegments(timestamps, window.fromMs, window.toMs, {
       alwaysOn: m.always_on,
+      resolution,
       staleAfterS: thresholds?.staleAfterS ?? thresholds?.stale_after_s,
       offlineAfterS: thresholds?.offlineAfterS ?? thresholds?.offline_after_s,
       sleepAfterS: thresholds?.sleepAfterS ?? thresholds?.sleep_after_s,
@@ -354,6 +372,7 @@ function getHardwareTelemetry(db, opts = {}) {
     generatedAt: new Date(now).toISOString(),
     window: {
       range: window.range,
+      resolution,
       from: window.fromMs,
       to: window.toMs,
       fromIso: window.fromIso,

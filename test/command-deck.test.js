@@ -114,12 +114,12 @@ describe('plane per-project runrate & buildProjectCards', () => {
     assert.equal(p.weekly.reduce((a, w) => a + w.closed, 0), 3);
   });
 
-  it('joins Plane projects with Code Health summaries and includes unlinked measured repos', () => {
+  it('joins Plane projects with Code Health summaries (real store slot shape) and includes unlinked measured repos', () => {
     const ch = summarizeCodeHealth({
       slots: [
-        { metric: 'coverage', status: 'measured', latest: { payload: { covered: 80, eligible: 100 } } },
-        { metric: 'complex_functions', status: 'measured', latest: { payload: { above_threshold_functions: 3, eligible_functions: 50 } } },
-        { metric: 'ci_first_attempt', status: 'measured', latest: { payload: { runs: [{ overall_conclusion: 'success' }, { overall_conclusion: 'failure' }] } } },
+        { metric: 'coverage', latest: { current_status: 'measured', status: 'measured', payload: { covered: 80, eligible: 100 } } },
+        { metric: 'complex_functions', latest: { current_status: 'measured', status: 'measured', payload: { above_threshold_functions: 3, eligible_functions: 50 } } },
+        { metric: 'ci_first_attempt', latest: { current_status: 'measured', status: 'measured', payload: { runs: [{ overall_conclusion: 'success' }, { overall_conclusion: 'failure' }] } } },
       ],
     }, { status: 'current', last_success_at: '2026-12-27T10:00:00Z' });
 

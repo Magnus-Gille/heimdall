@@ -1,5 +1,5 @@
 /* Heimdall — Retro Command Deck Client (Hardware Telemetry + Project Cards) */
-/* global window, document, fetch, URLSearchParams, setInterval */
+/* global AbortController */
 'use strict';
 
 (function () {
@@ -95,7 +95,9 @@
       from: null,
       to: null,
       expanded: false,
-      loading: false,
+      requestSeq: 0,
+      abortCtrl: null,
+      wheelTimer: null,
       lastData: null,
       chart: null,
       drag: null,
@@ -113,8 +115,10 @@
     }
 
     async function fetchTelemetry() {
-      if (state.loading) return;
-      state.loading = true;
+      if (state.abortCtrl) state.abortCtrl.abort();
+      const ctrl = new AbortController();
+      state.abortCtrl = ctrl;
+      const seq = ++state.requestSeq;
       if (statusEl) statusEl.textContent = 'SYNCING TELEMETRY…';
       try {
         const params = new URLSearchParams({
@@ -126,9 +130,13 @@
           params.set('from', String(Math.round(state.from)));
           params.set('to', String(Math.round(state.to)));
         }
-        const res = await fetch(`/api/telemetry/history?${params.toString()}`, { cache: 'no-store' });
+        const res = await fetch(`/api/telemetry/history?${params.toString()}`, {
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== state.requestSeq) return;
         state.lastData = data;
         renderAll(data);
         if (statusEl) {
@@ -137,9 +145,11 @@
           statusEl.textContent = `LOCKED · ${data.hosts.length} HOST${data.hosts.length === 1 ? '' : 'S'} · ${totalPts} SAMPLES`;
         }
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (seq !== state.requestSeq) return;
         if (statusEl) statusEl.textContent = `TELEMETRY LINK ERROR (${err.message})`;
       } finally {
-        state.loading = false;
+        if (state.abortCtrl === ctrl) state.abortCtrl = null;
       }
     }
 
@@ -224,9 +234,9 @@
 
       const rows = hosts.map((h) => {
         const segs = (h.availability?.segments || []).map((seg) => {
-          const pct = Math.max(0.25, ((seg.to - seg.from) / spanMs) * 100);
+          const pct = Math.max(0, ((seg.to - seg.from) / spanMs) * 100);
           const title = `${h.label || h.hostname}: ${seg.state.toUpperCase()} (${fmtShortTime(seg.from)} → ${fmtShortTime(seg.to)}, ${fmtDuration(seg.durationMs)})`;
-          return `<span class="hw-ribbon-seg is-${esc(seg.state)}" style="width:${pct.toFixed(3)}%" title="${esc(title)}"></span>`;
+          return `<span class="hw-ribbon-seg is-${esc(seg.state)}" style="width:${pct.toFixed(4)}%" title="${esc(title)}"></span>`;
         }).join('');
         const pctLabel = h.availability?.uptimePct != null ? `${h.availability.uptimePct}%` : '—';
         return `<div class="hw-ribbon-row">
@@ -251,8 +261,8 @@
 
     function toChartPoints(series, win) {
       const pts = [];
-      const spanMs = Math.max(1, (win?.to || 1) - (win?.from || 0));
-      const gapBreakMs = spanMs > 7 * 24 * 3600 * 1000 ? 2.5 * 3600 * 1000 : 12 * 60 * 1000;
+      const isHourly = win?.resolution === 'hourly';
+      const gapBreakMs = isHourly ? 2.5 * 3600 * 1000 : 12 * 60 * 1000;
       let prevX = null;
       for (const p of series || []) {
         const x = Date.parse(p.x);
@@ -474,12 +484,13 @@
       const metricBtn = e.target.closest('[data-metric]');
       if (metricBtn) {
         const nextMetric = metricBtn.getAttribute('data-metric');
-        if (nextMetric === 'stack' && state.host === 'all') {
+        const switchingHost = nextMetric === 'stack' && state.host === 'all';
+        if (switchingHost) {
           const firstHost = state.lastData?.availableHosts?.[0]?.hostname;
           if (firstHost) state.host = firstHost;
         }
         state.metric = nextMetric;
-        if (state.lastData) renderAll(state.lastData);
+        if (state.lastData && !switchingHost) renderAll(state.lastData);
         fetchTelemetry();
         return;
       }
@@ -542,22 +553,31 @@
 
       stageEl.addEventListener('dblclick', resetZoom);
 
-      // Wheel zoom centered on cursor timestamp
+      // Wheel zoom centered on cursor timestamp (compounds across rapid ticks)
       stageEl.addEventListener('wheel', (e) => {
         if (!state.chart || !state.lastData?.window) return;
         e.preventDefault();
-        const win = state.lastData.window;
-        const span = win.to - win.from;
-        const factor = e.deltaY < 0 ? 0.65 : 1.5;
+        const curFrom = state.from != null ? state.from : state.lastData.window.from;
+        const curTo = state.to != null ? state.to : state.lastData.window.to;
+        const span = Math.max(5 * 60 * 1000, curTo - curFrom);
+        const factor = e.deltaY < 0 ? 0.72 : 1.38;
         const nextSpan = Math.max(5 * 60 * 1000, Math.min(90 * 24 * 3600 * 1000, span * factor));
         const rect = canvas.getBoundingClientRect();
         const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-        const anchor = win.from + span * ratio;
+        const anchor = curFrom + span * ratio;
         state.from = anchor - nextSpan * ratio;
         state.to = anchor + nextSpan * (1 - ratio);
-        fetchTelemetry();
+        clearTimeout(state.wheelTimer);
+        state.wheelTimer = setTimeout(fetchTelemetry, 90);
       }, { passive: false });
     }
+
+    // Re-render Chart.js colors immediately when theme is toggled
+    document.addEventListener('click', (e) => {
+      if (e.target.closest && e.target.closest('.theme-toggle') && state.lastData) {
+        setTimeout(() => renderChart(state.lastData), 0);
+      }
+    });
 
     // Keyboard shortcuts: F = expand, R = reset zoom, Esc = close expand
     document.addEventListener('keydown', (e) => {
@@ -631,7 +651,9 @@
       const deployBadge = p.deploy
         ? (p.deploy.state === 'drift'
           ? `<span class="status-badge is-warn">▲ ${p.deploy.behind ? `${p.deploy.behind} BEHIND` : 'DRIFT'}</span>`
-          : (p.deploy.state === 'ok' ? '<span class="status-badge is-ok">● SYNCED</span>' : ''))
+          : (p.deploy.state === 'up-to-date'
+            ? '<span class="status-badge is-ok">● SYNCED</span>'
+            : (p.deploy.state === 'ahead' ? '<span class="status-badge is-info">▲ AHEAD</span>' : '')))
         : '';
 
       const ticketHtml = tk

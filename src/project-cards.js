@@ -75,7 +75,9 @@ function summarizeCodeHealth(history, sourceState = null) {
   let hasReg = false;
 
   for (const slot of slots) {
-    if (!slot || slot.status !== 'measured' || !slot.latest || !slot.latest.payload) continue;
+    if (!slot) continue;
+    const slotStatus = slot.latest?.current_status || slot.latest?.status || slot.status;
+    if (slotStatus !== 'measured' || !slot.latest || !slot.latest.payload) continue;
     const p = slot.latest.payload;
     summary.measured = true;
     summary.measuredCount += 1;

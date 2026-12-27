@@ -366,7 +366,7 @@
 }
 .hw-ribbon-seg {
   height: 100%;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 .hw-ribbon-seg.is-online   { background: var(--status-ok); }
 .hw-ribbon-seg.is-stale    { background: var(--status-warn); }
