@@ -76,6 +76,7 @@ const { loadCodeHealthRuntimeConfig } = require('./code-health/runtime-config');
 const { buildCodeHealthView, codeHealthPage, registeredRepositories } = require('./render/code-health');
 const { getHardwareTelemetry } = require('./hardware-telemetry');
 const { buildProjectCards, loadCodeHealthSummaries } = require('./project-cards');
+const { renderLlmsTxt, buildAgentBrief, formatAgentBriefMarkdown } = require('./agent-surface');
 
 // Service names of the synthetic snapshots written outside the polled registry:
 // selfSnapshot → 'heimdall', m5Snapshot → 'm5-gateway', mcpSnapshot → 'munin-mcp'.
@@ -547,6 +548,73 @@ app.get('/api/command/projects', async (request, reply) => {
     now: now(),
   });
   return reply.header('Cache-Control', 'private, no-store').send(payload);
+});
+
+// Agent-first discovery index (/llms.txt)
+app.get('/llms.txt', async (request, reply) => {
+  const body = renderLlmsTxt({ version: gitVersion, repos: registeredRepositories() });
+  return reply
+    .header('Content-Type', 'text/plain; charset=utf-8')
+    .header('Cache-Control', 'private, max-age=300')
+    .send(body);
+});
+
+// Agent-first single-call estate brief (JSON or compact Markdown)
+app.get('/api/agent/brief', async (request, reply) => {
+  const { format = '', range = '24h' } = request.query || {};
+  const accept = String(request.headers.accept || '').toLowerCase();
+  const wantsMd = format === 'md' || format === 'markdown'
+    || (!format && (accept.includes('text/markdown') || accept.includes('text/plain')));
+
+  const tsNow = now();
+  const [planeState, codeHealthByRepo] = await Promise.all([
+    plane.get(),
+    loadCodeHealthSummaries(db, {
+      now: tsNow,
+      enabled: codeHealthOptions.objectiveEnabled === true,
+      configured: codeHealthOptions.objectiveConfigured === true,
+      reader: codeHealthRead,
+    }),
+  ]);
+
+  const versions = getLatestServiceVersions(db);
+  const snapshots = snapshotsWithPushedOnly();
+  const alerts = getActiveAlerts(db);
+  const overallStatus = computeOverallStatus(db);
+  const machines = overviewFleetMachines(
+    buildMachines(db, tsNow, fleetConfig.thresholds, { baselineVersion: gitVersion }),
+  );
+  const overviewStatus = buildOverviewStatus({
+    machines, snapshots, alertCount: alerts.length, versions, overallStatus,
+  });
+  const telemetry = getHardwareTelemetry(db, {
+    host: 'all',
+    range,
+    points: 60,
+    now: tsNow,
+    thresholds: fleetConfig.thresholds,
+    aliases: fleetConfig.hostAliases,
+    baselineVersion: gitVersion,
+  });
+  const projectCards = buildProjectCards({ planeState, codeHealthByRepo, versions, now: tsNow });
+
+  const brief = buildAgentBrief({
+    version: gitVersion,
+    now: tsNow,
+    overallStatus,
+    alerts,
+    telemetry,
+    projectCards,
+    overviewStatus,
+  });
+
+  if (wantsMd) {
+    return reply
+      .header('Content-Type', 'text/markdown; charset=utf-8')
+      .header('Cache-Control', 'private, no-store')
+      .send(formatAgentBriefMarkdown(brief));
+  }
+  return reply.header('Cache-Control', 'private, no-store').send(brief);
 });
 
 app.get('/projects', async (request, reply) => {
