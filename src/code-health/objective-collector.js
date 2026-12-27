@@ -1,6 +1,6 @@
 'use strict';
 
-const { REPOSITORIES } = require('./registry');
+const { REPOSITORIES, sourceBranch } = require('./registry');
 const { LIMITS, parseObjectiveArtifact } = require('./artifact');
 const {
   admitObjectiveArtifact, pruneExpiredEvidence, writeAudit, isoNow, objectiveSourceId, recordRejectedRun, isRunSettled,
@@ -21,7 +21,7 @@ function validateTransportMetadata(candidate, source) {
   const { workflow, run, artifact } = candidate;
   if (!workflow || workflow.path !== source.workflowPath
     || !run || run.repository_owner !== source.owner || run.repository_name !== source.name
-    || run.branch !== 'main' || !TRUSTED_EVENTS.has(run.event) || run.status !== 'completed'
+    || run.branch !== sourceBranch(source) || !TRUSTED_EVENTS.has(run.event) || run.status !== 'completed'
     || !Number.isSafeInteger(run.id) || run.id < 1
     || !Number.isSafeInteger(run.attempt) || run.attempt < 1
     || typeof run.head_sha !== 'string' || !/^[a-f0-9]{40}$/.test(run.head_sha)
@@ -139,7 +139,7 @@ async function collectObjectiveReports({
         owner: source.owner,
         repository: source.name,
         workflowPath: source.workflowPath,
-        branch: 'main',
+        branch: sourceBranch(source),
         events: [...TRUSTED_EVENTS],
         artifactName: 'code-health-v1',
         isSettled,

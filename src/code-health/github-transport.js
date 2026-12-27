@@ -2,7 +2,7 @@
 
 const { execFile: nodeExecFile } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { REPOSITORIES } = require('./registry');
+const { REPOSITORIES, sourceBranch } = require('./registry');
 const { LIMITS } = require('./artifact');
 
 const API_HOST = 'github.com';
@@ -90,7 +90,7 @@ function pinnedSource(owner, repository, workflowPath) {
 
 function workflowRunsEndpoint(source, since, page) {
   const created = encodeURIComponent(`${since}..*`);
-  return `repos/${source.owner}/${source.name}/actions/workflows/code-health.yml/runs?branch=main&status=completed&created=${created}&per_page=${RUN_PAGE_SIZE}&page=${page}`;
+  return `repos/${source.owner}/${source.name}/actions/workflows/code-health.yml/runs?branch=${encodeURIComponent(sourceBranch(source))}&status=completed&created=${created}&per_page=${RUN_PAGE_SIZE}&page=${page}`;
 }
 
 function validRunRevision(run, source, workflowId) {
@@ -100,7 +100,7 @@ function validRunRevision(run, source, workflowId) {
     || !Number.isSafeInteger(run.workflow_id) || run.workflow_id !== workflowId
     || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1
     || run.status !== 'completed' || !TRUSTED_EVENTS.has(run.event)
-    || run.head_branch !== 'main'
+    || run.head_branch !== sourceBranch(source)
     || typeof run.head_sha !== 'string' || !/^[a-f0-9]{40}$/.test(run.head_sha)
     || instantMs(run.created_at) == null || instantMs(run.updated_at) == null
     || !isRecord(repository) || !Number.isSafeInteger(repository.id) || repository.id < 1
@@ -142,7 +142,7 @@ function inspectListedRun(run, source, workflowId, sinceMs, nowMs) {
   const createdAt = instantMs(run.created_at);
   if (createdAt > nowMs) return { eligible: false, incomplete: true };
   if (createdAt < sinceMs) return { eligible: false, incomplete: false };
-  if (run.status !== 'completed' || run.head_branch !== 'main') return { eligible: false, incomplete: true };
+  if (run.status !== 'completed' || run.head_branch !== sourceBranch(source)) return { eligible: false, incomplete: true };
   if (!TRUSTED_EVENTS.has(run.event)) return { eligible: false, incomplete: false };
   return { eligible: true, incomplete: false };
 }
@@ -245,7 +245,7 @@ function artifactMatchesAttempt(artifact, source, run, repoId, window) {
   return workflowRun.id === run.id
     && workflowRun.repository_id === repoId
     && workflowRun.head_repository_id === repoId
-    && workflowRun.head_branch === 'main'
+    && workflowRun.head_branch === sourceBranch(source)
     && workflowRun.head_sha === run.headSha
     && createdAt > window.earliestStarted
     && createdAt < window.latestCompleted;
@@ -311,7 +311,7 @@ function createGitHubTransport({
    */
   async function listArtifacts({ owner, repository, workflowPath, branch, events, artifactName, isSettled }) {
     const source = pinnedSource(owner, repository, workflowPath);
-    if (branch !== 'main' || artifactName !== 'code-health-v1'
+    if (branch !== sourceBranch(source) || artifactName !== 'code-health-v1'
       || !Array.isArray(events) || events.length !== TRUSTED_EVENTS.size
       || new Set(events).size !== TRUSTED_EVENTS.size || events.some((event) => !TRUSTED_EVENTS.has(event))) {
       throw new Error('github-source-outside-allowlist');

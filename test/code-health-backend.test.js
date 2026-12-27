@@ -288,7 +288,7 @@ describe('code-health objective backend', () => {
     const enabled = await collectObjectiveReports({ db, config: { enabled: true }, clock: () => new Date(NOW) });
     assert.equal(enabled.status, 'unconfigured');
     assert.equal(enabled.reason, 'authenticated-transport-not-configured');
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM code_health_audit').get().n, 2);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM code_health_audit').get().n, 3);
     db.close();
   });
 
@@ -1384,7 +1384,7 @@ describe('objective collection settled runs and cycle status', () => {
     const { result, calls } = await cycle(db, fixture);
     assert.equal(result.status, 'current');
     assert.equal(result.incomplete, false);
-    assert.deepEqual(result.sources, [{ repository: 'gille-inference', status: 'current' }, { repository: 'sagascript', status: 'no-artifacts' }]);
+    assert.deepEqual(result.sources, [{ repository: 'gille-inference', status: 'current' }, { repository: 'sagascript', status: 'no-artifacts' }, { repository: 'tokenatlas', status: 'no-artifacts' }]);
     assert.equal(calls.filter((endpoint) => endpoint.endsWith('/zip')).length, 0);
     assert.equal(calls.filter((endpoint) => /\/actions\/(runs\/\d+|artifacts\/\d+)/.test(endpoint)).length, 0);
     assert.deepEqual(auditRows(db), [{ status: 'current', record_count: 0 }]);
@@ -1671,7 +1671,7 @@ describe('objective collection download failures', () => {
       assert.equal(first.result.incomplete, true);
       assert.equal(first.result.admitted, 0);
       assert.equal(first.result.status, 'partial');
-      assert.deepEqual(first.result.sources, [{ repository: 'gille-inference', status: 'incomplete' }, { repository: 'sagascript', status: 'no-artifacts' }]);
+      assert.deepEqual(first.result.sources, [{ repository: 'gille-inference', status: 'incomplete' }, { repository: 'sagascript', status: 'no-artifacts' }, { repository: 'tokenatlas', status: 'no-artifacts' }]);
       assert.deepEqual(auditRows(db), [{ status: 'incomplete', record_count: 0 }]);
       assert.equal(runCount(db, 9700), 0);
       let state = gilleState(db);

@@ -15,6 +15,14 @@
       "local_path": "registries/sagascript/code-health-producer-v1.json",
       "source_git_blob": "29cf957146349a80982e5e0ae6c48adcf0892478",
       "sha256": "282b1b270291b8ae5bb6e5844d9e78d4a294c9192ae802596cfeb2eb92a1ad79"
+    },
+    {
+      "repository": "Magnus-Gille/tokenatlas",
+      "revision": "422380ffdaf5daf906f39b0e5410add9b837d559",
+      "source_path": "docs/code-health/slots.json",
+      "local_path": "registries/tokenatlas/slots.json",
+      "source_git_blob": "0e8144432c7a4651b9105c40cb62a159f6cecfa0",
+      "sha256": "f5f6ab3705353a83550a8541384009a59a7d0b3318ff7046cc8b768ab13b7eff"
     }
   ]
 }

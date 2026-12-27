@@ -61,7 +61,7 @@ describe('code-health staleness alerts', () => {
     admitRun(db, 'sagascript', 1, iso(NOW - cap + HOUR));
     const result = evaluateCodeHealthStalenessAlerts(db, { enabled: true, configured: true, now: NOW });
     assert.equal(result.stale.length, 0);
-    assert.deepEqual(result.unknown, ['gille-inference']);
+    assert.deepEqual(result.unknown, ['gille-inference', 'tokenatlas']);
     assert.equal(active(db).length, 0);
   });
 
