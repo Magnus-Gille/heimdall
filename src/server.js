@@ -571,6 +571,19 @@ app.get('/llms.txt', async (request, reply) => {
     .send(body);
 });
 
+// Agent-first repository onboarding guide (read-only Markdown)
+app.get('/docs/repo-onboarding.md', async (request, reply) => {
+  try {
+    const body = fs.readFileSync(path.join(__dirname, '..', 'docs', 'repo-onboarding.md'), 'utf8');
+    return reply
+      .header('Content-Type', 'text/markdown; charset=utf-8')
+      .header('Cache-Control', 'private, max-age=300')
+      .send(body);
+  } catch {
+    return reply.code(404).send('Not found');
+  }
+});
+
 // Agent-first single-call estate brief (JSON or compact Markdown)
 app.get('/api/agent/brief', async (request, reply) => {
   const { format = '', range = '24h' } = request.query || {};
