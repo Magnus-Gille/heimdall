@@ -65,6 +65,10 @@ function renderLlmsTxt({ version = 'dev', repos = registeredRepositories() } = {
 - \`GET /heimdall.json\`
   Self-describing service contract descriptor.
 
+## Onboarding a Repository to Heimdall
+
+- \`GET /docs/repo-onboarding.md\` — Complete agent-first guide for onboarding a repository (Code Health registry & \`scope_version\` bumps, \`unqualified\` unused_candidates, \`confirmed_regressions\` without git tags, rejected-artifact checks, \`POST /api/synthetic-journeys\`, and token storage).
+
 ## Access Notes
 
 - On Tailnet: call \`http://huginmunin:3033\` directly (no interactive login required).

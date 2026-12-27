@@ -91,11 +91,21 @@ describe('HTTP routes: /llms.txt and /api/agent/brief', () => {
     db.close();
   });
 
-  it('serves /llms.txt as plain text', async () => {
+  it('serves /llms.txt as plain text and links to /docs/repo-onboarding.md', async () => {
     const res = await app.inject({ method: 'GET', url: '/llms.txt' });
     assert.equal(res.statusCode, 200);
     assert.match(res.headers['content-type'], /^text\/plain/);
     assert.match(res.body, /Heimdall — Agent-First Observability Surface/);
+    assert.match(res.body, /\/docs\/repo-onboarding\.md/);
+  });
+
+  it('serves /docs/repo-onboarding.md as read-only Markdown', async () => {
+    const res = await app.inject({ method: 'GET', url: '/docs/repo-onboarding.md' });
+    assert.equal(res.statusCode, 200);
+    assert.match(res.headers['content-type'], /^text\/markdown/);
+    assert.match(res.body, /# Onboarding a Repository to Heimdall/);
+    assert.match(res.body, /scope_version/);
+    assert.match(res.body, /\/api\/synthetic-journeys/);
   });
 
   it('serves /api/agent/brief as JSON by default', async () => {
