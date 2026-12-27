@@ -821,10 +821,10 @@ function getPendingCriticalAlertNotifications(db, nowIso, limit = 3) {
       AND severity = 'critical'
       AND (
         notification_sent_at IS NULL
-        OR (acknowledged = 0 AND notification_sent_at <= ?)
+        OR ((acknowledged IS NULL OR acknowledged = 0) AND notification_sent_at <= ?)
       )
       AND (notification_next_attempt_at IS NULL OR notification_next_attempt_at <= ?)
-    ORDER BY created_at ASC, id ASC
+    ORDER BY (notification_sent_at IS NOT NULL) ASC, created_at ASC, id ASC
     LIMIT ?
   `).all(reminderCutoffIso, nowIso, limit);
 }

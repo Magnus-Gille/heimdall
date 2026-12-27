@@ -332,4 +332,41 @@ describe('critical alert reminders (HEIM-117)', () => {
     assert.equal(getPendingCriticalAlertNotifications(db, new Date().toISOString()).length, 0);
     db.close();
   });
+
+  it('sends brand-new criticals before due reminders (no starvation)', async () => {
+    const db = tmpDb();
+    for (let n = 0; n < 4; n += 1) createAlert(db, 'nas', 'system', 'critical', `Old ${n}`, 'x');
+    const sent = [];
+    const mk = (hours, fail) => ({
+      chatId: 1,
+      now: at(hours),
+      limit: 3,
+      sendTelegram: async (c, t) => { if (fail) throw new Error('x'); sent.push(t); },
+    });
+    await sendCriticalAlertNotifications(db, mk(0));
+    await sendCriticalAlertNotifications(db, mk(0));
+    sent.length = 0;
+    createAlert(db, 'nas', 'system', 'critical', 'Brand new', 'x');
+    await sendCriticalAlertNotifications(db, mk(25));
+    assert.match(sent[0], /Brand new/);
+    db.close();
+  });
+
+  it('a failed reminder keeps its stamp, backs off, and yields one reminder', async () => {
+    const db = tmpDb();
+    const id = createAlert(db, 'nas', 'system', 'critical', 'Down', 'x');
+    const sent = [];
+    const ok = (hours) => ({ chatId: 1, now: at(hours), sendTelegram: async (c, t) => sent.push(t) });
+    await sendCriticalAlertNotifications(db, ok(0));
+    const bad = { chatId: 1, now: at(25), sendTelegram: async () => { throw new Error('down'); }, onError() {} };
+    await sendCriticalAlertNotifications(db, bad);
+    assert.equal(deliveryRow(db, id).notification_sent_at, '2026-07-23T10:00:00.000Z');
+    await sendCriticalAlertNotifications(db, ok(25.001));
+    assert.equal(sent.length, 1);
+    await sendCriticalAlertNotifications(db, ok(26));
+    assert.equal(sent.length, 2);
+    await sendCriticalAlertNotifications(db, ok(27));
+    assert.equal(sent.length, 2);
+    db.close();
+  });
 });
