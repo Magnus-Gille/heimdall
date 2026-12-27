@@ -114,11 +114,21 @@ describe('plane per-project runrate & buildProjectCards', () => {
     assert.equal(p.weekly.reduce((a, w) => a + w.closed, 0), 3);
   });
 
+  it('labels a summed unused-candidates total with its graph status (HEIM-121)', () => {
+    const slot = (graph) => ({ metric: 'unused_candidates', latest: { current_status: 'measured', status: 'measured', payload: { candidate_count: 2, graph_status: graph } } });
+    const run = (...graphs) => summarizeCodeHealth({ slots: graphs.map(slot) }, { status: 'current' });
+    assert.deepEqual([run('qualified').unusedCandidates, run('qualified').unusedGraphStatus], [2, 'qualified']);
+    assert.equal(run('unqualified', 'unqualified').unusedGraphStatus, 'unqualified');
+    assert.deepEqual([run('qualified', 'unqualified').unusedCandidates, run('qualified', 'unqualified').unusedGraphStatus], [4, 'mixed']);
+    assert.equal(run().unusedGraphStatus, null);
+  });
+
   it('joins Plane projects with Code Health summaries (real store slot shape) and includes unlinked measured repos', () => {
     const ch = summarizeCodeHealth({
       slots: [
         { metric: 'coverage', latest: { current_status: 'measured', status: 'measured', payload: { covered: 80, eligible: 100 } } },
         { metric: 'complex_functions', latest: { current_status: 'measured', status: 'measured', payload: { above_threshold_functions: 3, eligible_functions: 50 } } },
+        { metric: 'unused_candidates', latest: { current_status: 'measured', status: 'measured', payload: { candidate_count: 4, graph_status: 'unqualified' } } },
         { metric: 'ci_first_attempt', latest: { current_status: 'measured', status: 'measured', payload: { runs: [{ overall_conclusion: 'success' }, { overall_conclusion: 'failure' }] } } },
       ],
     }, { status: 'current', last_success_at: '2026-12-27T10:00:00Z' });
@@ -126,6 +136,8 @@ describe('plane per-project runrate & buildProjectCards', () => {
     assert.equal(ch.measured, true);
     assert.equal(ch.coveragePct, 80);
     assert.equal(ch.complexAbove, 3);
+    assert.equal(ch.unusedCandidates, 4);
+    assert.equal(ch.unusedGraphStatus, 'unqualified');   // HEIM-121: a total never travels without its graph status
     assert.equal(ch.ciFirstAttemptPct, 50);
 
     const cards = buildProjectCards({

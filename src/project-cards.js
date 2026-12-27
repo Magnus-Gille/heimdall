@@ -58,6 +58,7 @@ function summarizeCodeHealth(history, sourceState = null) {
     ciFirstAttemptPct: null,
     ciDetail: null,
     unusedCandidates: null,
+    unusedGraphStatus: null,
     confirmedRegressions: null,
     measuredCount: 0,
   };
@@ -71,6 +72,7 @@ function summarizeCodeHealth(history, sourceState = null) {
   let ciEligibleSum = 0;
   let unusedSum = 0;
   let hasUnused = false;
+  const unusedGraphs = new Set();
   let regSum = 0;
   let hasReg = false;
 
@@ -99,6 +101,7 @@ function summarizeCodeHealth(history, sourceState = null) {
     } else if (slot.metric === 'unused_candidates' && Number.isFinite(p.candidate_count)) {
       hasUnused = true;
       unusedSum += p.candidate_count;
+      unusedGraphs.add(p.graph_status === 'qualified' ? 'qualified' : 'unqualified');   // anything but an explicit qualified graph is unqualified
     } else if (slot.metric === 'confirmed_regressions' && Array.isArray(p.regressions)) {
       hasReg = true;
       regSum += p.regressions.length;
@@ -117,7 +120,11 @@ function summarizeCodeHealth(history, sourceState = null) {
     summary.ciFirstAttemptPct = Math.round((ciSuccessSum / ciEligibleSum) * 100);
     summary.ciDetail = `${ciSuccessSum}/${ciEligibleSum}`;
   }
-  if (hasUnused) summary.unusedCandidates = unusedSum;
+  if (hasUnused) {
+    summary.unusedCandidates = unusedSum;
+    // A raw candidate total may be shown, but never without saying whether its graph is qualified.
+    summary.unusedGraphStatus = unusedGraphs.size > 1 ? 'mixed' : [...unusedGraphs][0];
+  }
   if (hasReg) summary.confirmedRegressions = regSum;
 
   return summary;

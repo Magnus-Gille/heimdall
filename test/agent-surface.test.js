@@ -48,7 +48,7 @@ describe('agent-surface pure formatters', () => {
           {
             id: 'INFER', name: 'Gille Inference', repo: 'gille-inference',
             tickets: { open: 4, inProgress: 2, pctDone: 70, closed7d: 2, closed30d: 8, runratePerWeek: 1.9, activeCycle: null },
-            codeHealth: { registered: true, measured: true, collectionStatus: 'current', coveragePct: 51, ciFirstAttemptPct: 79, complexAbove: 254 },
+            codeHealth: { registered: true, measured: true, collectionStatus: 'current', coveragePct: 51, ciFirstAttemptPct: 79, complexAbove: 254, unusedCandidates: 7, unusedGraphStatus: 'unqualified' },
             deploy: { state: 'up-to-date', behind: null },
           },
         ],
@@ -59,6 +59,8 @@ describe('agent-surface pure formatters', () => {
     assert.equal(brief.hardware.length, 1); // retired host filtered out
     assert.equal(brief.alerts.length, 1);
     assert.equal(brief.projects[0].code_health.coverage_pct, 51);
+    assert.equal(brief.projects[0].code_health.unused_candidates, 7);
+    assert.equal(brief.projects[0].code_health.unused_candidates_graph_status, 'unqualified');
 
     const md = formatAgentBriefMarkdown(brief);
     assert.match(md, /# Heimdall Estate Brief/);
