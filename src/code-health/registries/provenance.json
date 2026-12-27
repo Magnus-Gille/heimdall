@@ -31,6 +31,14 @@
       "local_path": "registries/tokenatlas/slots.json",
       "source_git_blob": "1b7d6968f9208203cfbfe06f23a9541995d6afdd",
       "sha256": "b31917ea03ef908ba3011bfeaec1de5deb45fd8814959a99563322a56c1f2cd7"
+    },
+    {
+      "repository": "Magnus-Gille/heimdall",
+      "revision": "7f108721bac2a5bdd56c0c4606987710bb66e08d",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/heimdall/slots.json",
+      "source_git_blob": "cff86c0796b2a2a2f507c606d5560e1ee1ec6bd3",
+      "sha256": "9ba53158346012bacf3a1ce970f5cde2b5ed807aba755a45170cb7be153d2e4f"
     }
   ]
 }

@@ -8,13 +8,14 @@ const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
 const REGISTRY_ROOT = path.join(ROOT, 'registries');
 const CONTRACT_PROVENANCE_SHA256 = '0175eda1b69f9392978d7263fc0c4b5dc3d2482baf0c5fab4edbee060dfa931a';
-const REGISTRY_PROVENANCE_SHA256 = '3a43b55cff76afad6ccbadb86bffde66ba6466fdecf80a4993186bcd4c3c6f86';
+const REGISTRY_PROVENANCE_SHA256 = 'f5a5a7c39dd9138be0ac10d0bda4941d0f78e2f88d02a10a76662df2fa286965';
 const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'gille-inference', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'sagascript', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'munin-memory', workflowPath: '.github/workflows/code-health.yml' }),
   // `branch` is the repository's default branch the collector admits runs from; omitted means 'main'.
   Object.freeze({ owner: 'Magnus-Gille', name: 'tokenatlas', workflowPath: '.github/workflows/code-health.yml', branch: 'master' }),
+  Object.freeze({ owner: 'Magnus-Gille', name: 'heimdall', workflowPath: '.github/workflows/code-health.yml' }),
 ]);
 
 function sourceBranch(source) {
@@ -93,6 +94,7 @@ function loadExpectedSlots() {
   const gilleSlots = loadFlatSlots(REPOSITORIES[0]);
   const muninSlots = loadFlatSlots(REPOSITORIES[2]);
   const tokenatlasSlots = loadFlatSlots(REPOSITORIES[3]);
+  const heimdallSlots = loadFlatSlots(REPOSITORIES[4]);
 
   const saga = readJson(path.join(REGISTRY_ROOT, 'sagascript/code-health-producer-v1.json'));
   if (saga.repository?.owner !== 'Magnus-Gille' || saga.repository?.name !== 'sagascript' || saga.contract_version !== '1.0'
@@ -123,6 +125,7 @@ function loadExpectedSlots() {
     ['sagascript', { source: REPOSITORIES[1], slots: sagaSlots }],
     ['munin-memory', { source: REPOSITORIES[2], slots: muninSlots }],
     ['tokenatlas', { source: REPOSITORIES[3], slots: tokenatlasSlots }],
+    ['heimdall', { source: REPOSITORIES[4], slots: heimdallSlots }],
   ]);
   for (const value of byRepository.values()) {
     value.slots = value.slots.map((slot) => Object.freeze({ ...slot, feature_refs: Object.freeze([...(slot.feature_refs ?? [])]) }));

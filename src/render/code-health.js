@@ -23,8 +23,16 @@ const REPO_LABELS = Object.freeze({
   sagascript: 'SagaScript',
   'gille-inference': 'Gille inference',
   'munin-memory': 'Munin memory',
+  tokenatlas: 'TokenAtlas',
+  heimdall: 'Heimdall',
 });
-const REPO_KEYS = Object.freeze({ sagascript: 'SAGA', 'gille-inference': 'INFER', 'munin-memory': 'MUNIN' });
+const REPO_KEYS = Object.freeze({
+  sagascript: 'SAGA',
+  'gille-inference': 'INFER',
+  'munin-memory': 'MUNIN',
+  tokenatlas: 'TOKEN',
+  heimdall: 'HEIM',
+});
 const STATUS_LABELS = Object.freeze({
   measured: 'Measured',
   unknown: 'Unknown',
