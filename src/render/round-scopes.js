@@ -68,15 +68,17 @@ function scope(metric, slot, win) {
   const line = pts.map((p, i) => `${i === 0 || pts[i - 1].segment !== p.segment ? 'M' : 'L'}${X(p.t).toFixed(1)} ${Y(p.value).toFixed(1)}`).join('');
   const breaks = pts.map((p, i) => (i && pts[i - 1].segment !== p.segment ? `M${((X(pts[i - 1].t) + X(p.t)) / 2).toFixed(1)} 330V710` : '')).join('');
   const delta = Number((last.value - run[0].value).toFixed(1));
-  const good = delta === 0 ? null : (last.lowerIsBetter ? delta < 0 : delta > 0);
+  // An unqualified dead-code graph may show raw candidates but cannot headline an improvement trend.
+  const unqualified = last.graphStatus === 'unqualified';
+  const good = delta === 0 || unqualified ? null : (last.lowerIsBetter ? delta < 0 : delta > 0);
   const show = (p) => (unit ? p.value.toFixed(1) : String(p.value));
   const note = (p) => `${day(p.t)} ${p.revision || ''}`.trim();
   const data = pts.map((p) => [p.at, Number(X(p.t).toFixed(1)), Number(Y(p.value).toFixed(1)), show(p), note(p)]);
-  const deltaText = run.length < 2 ? 'one point in this series' : `${delta > 0 ? '+' : delta < 0 ? '−' : ''}${Math.abs(delta)}${unit} ${good == null ? 'level' : good ? 'better' : 'worse'}`;
+  const deltaText = run.length < 2 ? 'one point in this series' : `${delta > 0 ? '+' : delta < 0 ? '−' : ''}${Math.abs(delta)}${unit} ${unqualified ? 'raw change, unqualified graph' : good == null ? 'level' : good ? 'better' : 'worse'}`;
   return `<div class="rs t-${k}" data-points="${esc(JSON.stringify(data))}"><div class="rs-t" role="img" aria-label="${esc(`${name}: ${show(run[0])}${unit} to ${show(last)}${unit}`)}">${face(
     `<path class="rs-g" d="${grid}${sc.ticks.map((v) => { const y = Y(v); const h = chord(y); return `M${(500 - h).toFixed(0)} ${y.toFixed(1)}H${(500 + h).toFixed(0)}`; }).join('')}"/>${breaks ? `<path class="rs-k" d="${breaks}"/>` : ''}<path class="rs-c" d="M0 0"/><path class="rs-b" d="${line}"/><path class="rs-l" d="${line}"/><circle class="rs-d" cx="${X(last.t).toFixed(1)}" cy="${Y(last.value).toFixed(1)}" r="17"/>`,
     `<span class="rs-v"><b>${show(last)}</b><small>${esc(unit)}</small></span>${[sc.ticks[0], sc.ticks[sc.ticks.length - 1]].map((v) => `<span class="rs-y" style="top:${(Y(v) / 10).toFixed(1)}%">${v}</span>`).join('')}<span class="rs-n">${esc(note(last))}</span>`,
-  )}</div><h2 class="disp">${esc(name)}</h2><p class="${good == null ? 'muted' : good ? 'is-ok' : 'is-warn'}">${esc(deltaText)}</p><p title="${esc(slot.value || '')}">${esc(String(slot.value || '').split(' · ')[0])}</p></div>`;
+  )}</div><h2 class="disp">${esc(name)}</h2><p class="${good == null ? 'muted' : good ? 'is-ok' : 'is-warn'}">${esc(deltaText)}</p><p title="${esc(slot.value || '')}">${esc(String(slot.value || '').split(' · ')[0])}${unqualified ? ' · unqualified graph' : ''}</p></div>`;
 }
 
 function revisionLog(view, columns, area) {

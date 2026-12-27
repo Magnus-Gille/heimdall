@@ -229,6 +229,23 @@ describe('code-health renderer', () => {
     assert.doesNotMatch(slot.value, /0 \/ 0/);
   });
 
+  it('never colours or words an unqualified dead-code graph as an improvement (HEIM-119)', () => {
+    const old = measuredPoint('unused_candidates', { id: 'old', at: '2026-09-20T12:00:00Z', series: 'unused-v1', commit: 'b'.repeat(40) });
+    old.payload = { ...old.payload, candidate_count: 9 };
+    const latest = measuredPoint('unused_candidates', { id: 'new', series: 'unused-v1' });
+    const history = { ...historyFixture(), slots: [objectiveSlot('unused_candidates', 'rust-core', latest, [old, latest])] };
+    const view = buildCodeHealthView({ repoName: REPO, days: 90, objectiveHistory: history, subjective: emptySubjective(), now: new Date(NOW) });
+    const series = view.objective.find((m) => m.id === 'unused_candidates').slots[0].series;
+    assert.deepEqual(series.map((p) => p.graphStatus), ['unqualified', 'unqualified']);
+    const html = codeHealthPage('v', view);
+    assert.match(html, /ch-chart-delta is-flat/);
+    assert.doesNotMatch(html, /ch-chart-delta is-(ok|warn)/);
+    const qualified = JSON.parse(JSON.stringify(history));
+    for (const point of qualified.slots[0].points) point.payload.graph_status = 'qualified';
+    const qualifiedHtml = codeHealthPage('v', buildCodeHealthView({ repoName: REPO, days: 90, objectiveHistory: qualified, subjective: emptySubjective(), now: new Date(NOW) }));
+    assert.match(qualifiedHtml, /ch-chart-delta is-ok/);
+  });
+
   it('keeps the five objective groups separate and represents unknown as a dash with reason', () => {
     const view = buildCodeHealthView({ repoName: REPO, days: 90, objectiveHistory: historyFixture(), objectiveSource: { status: 'disabled' }, subjective: emptySubjective(), now: new Date(NOW) });
     const html = codeHealthPage('v', view);
