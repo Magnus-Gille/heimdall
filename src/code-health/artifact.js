@@ -329,7 +329,7 @@ function validateSnapshotAgainstRegistry(snapshot, repository, provenance) {
       const suffix = repository.name === 'gille-inference'
         ? ({ complex_functions: 'complexity', unused_candidates: 'knip', coverage: 'coverage', ci_first_attempt: 'ci' })[metricName]
         : repository.name === 'tokenatlas' ? ({ complex_functions: 'complexity' })[metricName] : null;
-      const expectedRunRef = repository.name === 'sagascript'
+      const expectedRunRef = repository.name !== 'gille-inference' && repository.name !== 'tokenatlas'
         ? `ref:github-run-${provenance.runId}-attempt-${provenance.attempt}`
         : suffix ? `ref:collection-gha-${provenance.runId}-attempt-${provenance.attempt}-${suffix}` : null;
       if (!expectedRunRef || metric.source.run_ref !== expectedRunRef || metric.source.attempt !== provenance.attempt) {

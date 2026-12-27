@@ -10,11 +10,19 @@
     },
     {
       "repository": "Magnus-Gille/sagascript",
-      "revision": "c2196cfbced0c75fbe83daa2f465cdbd9ee82e9c",
+      "revision": "9162e07aed015e83e97e117a51c1a9f849ee621a",
       "source_path": "docs/code-health-producer-v1.json",
       "local_path": "registries/sagascript/code-health-producer-v1.json",
-      "source_git_blob": "29cf957146349a80982e5e0ae6c48adcf0892478",
-      "sha256": "282b1b270291b8ae5bb6e5844d9e78d4a294c9192ae802596cfeb2eb92a1ad79"
+      "source_git_blob": "035347ae9ccfab7ea2cce262ea11ef55ded4d81d",
+      "sha256": "87bf166563bc65767293ee7ed3a0e104baa0dd648e1e9659460d3532173922b7"
+    },
+    {
+      "repository": "Magnus-Gille/munin-memory",
+      "revision": "442b739df9cb9e94d9d8ffaca6e9893a807a74f8",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/munin-memory/slots.json",
+      "source_git_blob": "6d815a4b945f316ec105c7b0d880609b461e17ab",
+      "sha256": "c9b67c7f7b5077d83f3768258cc6619d8cc76cb116542ca7a196d5a31a23b3c8"
     },
     {
       "repository": "Magnus-Gille/tokenatlas",

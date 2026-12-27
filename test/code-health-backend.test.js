@@ -115,12 +115,12 @@ function objectiveFor(repoName, runId, attempt, scopeName, { snapshotId, observe
     metric.source.attempt = attempt;
     metric.source.scope_digest.value = 'c'.repeat(64);
     metric.source.config_digest.value = 'b'.repeat(64);
-    metric.source.run_ref = repoName === 'sagascript'
+    metric.source.run_ref = repoName !== 'gille-inference'
       ? `ref:github-run-${runId}-attempt-${attempt}`
       : `ref:collection-gha-${runId}-attempt-${attempt}-${({
         complex_functions: 'complexity', unused_candidates: 'knip', coverage: 'coverage', ci_first_attempt: 'ci',
       })[metricName] ?? 'unused'}`;
-    if (repoName === 'gille-inference' && metricName === 'confirmed_regressions') {
+    if (repoName !== 'sagascript' && metricName === 'confirmed_regressions') {
       metric.status = 'unknown';
       metric.payload = null;
       metric.reason = 'not-collected';
@@ -163,7 +163,7 @@ function makeObjectiveArchive(repoName, runId = 731, attempt = 1, {
       if (repoName === 'sagascript' && (ref.startsWith('ref:slot-') || ref.startsWith('ref:feature-'))) {
         refs[ref] = { kind: 'artifact-file', path: 'scope-registry.json' };
       } else if (ref.startsWith('ref:github-run-') || ref.startsWith('ref:collection-gha-')) {
-        refs[ref] = repoName === 'sagascript'
+        refs[ref] = repoName !== 'gille-inference'
           ? { kind: 'github-run', run_id: runId, attempt }
           : { kind: 'artifact-file', path: 'evidence/collector-run.json' };
       } else refs[ref] = { kind: 'source', path: 'src/synthetic.ts', line: 1 };
@@ -288,7 +288,7 @@ describe('code-health objective backend', () => {
     const enabled = await collectObjectiveReports({ db, config: { enabled: true }, clock: () => new Date(NOW) });
     assert.equal(enabled.status, 'unconfigured');
     assert.equal(enabled.reason, 'authenticated-transport-not-configured');
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM code_health_audit').get().n, 3);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM code_health_audit').get().n, REPOSITORIES.length);
     db.close();
   });
 
@@ -729,6 +729,22 @@ describe('code-health objective backend', () => {
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM code_health_objective_snapshots').get().n, sagaRegistry.scopes.length);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM code_health_objective_gaps').get().n, 0);
     assert.equal(EXPECTED_SLOTS.get('sagascript').slots.length, sagaRegistry.scopes.length * 5);
+    db.close();
+  });
+
+  it('admits a Munin Memory artifact bound to its run and rejects one from another run', async () => {
+    const db = memoryDb();
+    const archive = makeObjectiveArchive('munin-memory', 901, 1);
+    const collect = (metadata) => collectObjectiveReports({ db, config: { enabled: true }, clock: () => new Date(NOW), transport: {
+      listArtifacts: async ({ repository }) => repository === 'munin-memory' ? [metadata] : [],
+      downloadArtifact: async () => archive,
+    } });
+    const foreign = await collect(transportMetadata('munin-memory', 902, 1, archive));
+    assert.equal(foreign.status, 'rejected');
+    const result = await collect(transportMetadata('munin-memory', 901, 1, archive));
+    assert.equal(result.admitted, 1);
+    const history = await getObjectiveHistory(db, { repoOwner: 'Magnus-Gille', repoName: 'munin-memory', asOf: NOW });
+    assert.equal(history.slots.find((slot) => slot.metric === 'coverage').latest.current_status, 'measured');
     db.close();
   });
 
@@ -1384,7 +1400,8 @@ describe('objective collection settled runs and cycle status', () => {
     const { result, calls } = await cycle(db, fixture);
     assert.equal(result.status, 'current');
     assert.equal(result.incomplete, false);
-    assert.deepEqual(result.sources, [{ repository: 'gille-inference', status: 'current' }, { repository: 'sagascript', status: 'no-artifacts' }, { repository: 'tokenatlas', status: 'no-artifacts' }]);
+    assert.deepEqual(result.sources, [{ repository: 'gille-inference', status: 'current' }, { repository: 'sagascript', status: 'no-artifacts' },
+      { repository: 'munin-memory', status: 'no-artifacts' }, { repository: 'tokenatlas', status: 'no-artifacts' }]);
     assert.equal(calls.filter((endpoint) => endpoint.endsWith('/zip')).length, 0);
     assert.equal(calls.filter((endpoint) => /\/actions\/(runs\/\d+|artifacts\/\d+)/.test(endpoint)).length, 0);
     assert.deepEqual(auditRows(db), [{ status: 'current', record_count: 0 }]);
@@ -1671,7 +1688,8 @@ describe('objective collection download failures', () => {
       assert.equal(first.result.incomplete, true);
       assert.equal(first.result.admitted, 0);
       assert.equal(first.result.status, 'partial');
-      assert.deepEqual(first.result.sources, [{ repository: 'gille-inference', status: 'incomplete' }, { repository: 'sagascript', status: 'no-artifacts' }, { repository: 'tokenatlas', status: 'no-artifacts' }]);
+      assert.deepEqual(first.result.sources, [{ repository: 'gille-inference', status: 'incomplete' }, { repository: 'sagascript', status: 'no-artifacts' },
+      { repository: 'munin-memory', status: 'no-artifacts' }, { repository: 'tokenatlas', status: 'no-artifacts' }]);
       assert.deepEqual(auditRows(db), [{ status: 'incomplete', record_count: 0 }]);
       assert.equal(runCount(db, 9700), 0);
       let state = gilleState(db);

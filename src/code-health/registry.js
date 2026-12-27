@@ -8,10 +8,11 @@ const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
 const REGISTRY_ROOT = path.join(ROOT, 'registries');
 const CONTRACT_PROVENANCE_SHA256 = '0175eda1b69f9392978d7263fc0c4b5dc3d2482baf0c5fab4edbee060dfa931a';
-const REGISTRY_PROVENANCE_SHA256 = '1e3c25a651d78e9d6bd6e4ab968fa8e4384543f93604dedb37acfc5e21747a22';
+const REGISTRY_PROVENANCE_SHA256 = '3a43b55cff76afad6ccbadb86bffde66ba6466fdecf80a4993186bcd4c3c6f86';
 const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'gille-inference', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'sagascript', workflowPath: '.github/workflows/code-health.yml' }),
+  Object.freeze({ owner: 'Magnus-Gille', name: 'munin-memory', workflowPath: '.github/workflows/code-health.yml' }),
   // `branch` is the repository's default branch the collector admits runs from; omitted means 'main'.
   Object.freeze({ owner: 'Magnus-Gille', name: 'tokenatlas', workflowPath: '.github/workflows/code-health.yml', branch: 'master' }),
 ]);
@@ -52,6 +53,26 @@ function assertUniqueSlots(slots, repository) {
   if (!slots.length) throw new Error(`empty expected slot registry in ${repository.owner}/${repository.name}`);
 }
 
+// Registries with one unscoped slot per metric (`<repo>/slots.json`).
+function loadFlatSlots(repository) {
+  const registry = readJson(path.join(REGISTRY_ROOT, repository.name, 'slots.json'));
+  if (registry.repository?.owner !== repository.owner || registry.repository?.name !== repository.name || registry.contract_version !== '1.0') {
+    throw new Error(`${repository.name} slot registry identity is invalid`);
+  }
+  const slots = registry.slots.map((slot) => ({
+    slot_ref: slot.slot_ref,
+    metric: slot.metric,
+    language: slot.language,
+    platform: slot.platform,
+    feature_refs: [],
+    scope_version: slot.scope_version,
+    metric_version: null,
+    freshness_ms: slot.freshness_hours != null ? slot.freshness_hours * 60 * 60 * 1000 : slot.freshness_days * 24 * 60 * 60 * 1000,
+  }));
+  assertUniqueSlots(slots, repository);
+  return slots;
+}
+
 function loadExpectedSlots() {
   const contractManifest = readJson(path.join(CONTRACT_ROOT, 'provenance.json'));
   verifyFiles(CONTRACT_ROOT, contractManifest.files, CONTRACT_PROVENANCE_SHA256);
@@ -69,26 +90,9 @@ function loadExpectedSlots() {
   }
   if (sourceFiles.length !== REPOSITORIES.length) throw new Error('producer registry source inventory is incomplete');
 
-  const loadFlatSlots = (repository) => {
-    const registry = readJson(path.join(REGISTRY_ROOT, `${repository.name}/slots.json`));
-    if (registry.repository?.owner !== repository.owner || registry.repository?.name !== repository.name || registry.contract_version !== '1.0') {
-      throw new Error(`${repository.name} slot registry identity is invalid`);
-    }
-    const flat = registry.slots.map((slot) => ({
-      slot_ref: slot.slot_ref,
-      metric: slot.metric,
-      language: slot.language,
-      platform: slot.platform,
-      feature_refs: [],
-      scope_version: slot.scope_version,
-      metric_version: null,
-      freshness_ms: slot.freshness_hours != null ? slot.freshness_hours * 60 * 60 * 1000 : slot.freshness_days * 24 * 60 * 60 * 1000,
-    }));
-    assertUniqueSlots(flat, repository);
-    return flat;
-  };
   const gilleSlots = loadFlatSlots(REPOSITORIES[0]);
-  const tokenatlasSlots = loadFlatSlots(REPOSITORIES[2]);
+  const muninSlots = loadFlatSlots(REPOSITORIES[2]);
+  const tokenatlasSlots = loadFlatSlots(REPOSITORIES[3]);
 
   const saga = readJson(path.join(REGISTRY_ROOT, 'sagascript/code-health-producer-v1.json'));
   if (saga.repository?.owner !== 'Magnus-Gille' || saga.repository?.name !== 'sagascript' || saga.contract_version !== '1.0'
@@ -117,7 +121,8 @@ function loadExpectedSlots() {
   const byRepository = new Map([
     ['gille-inference', { source: REPOSITORIES[0], slots: gilleSlots }],
     ['sagascript', { source: REPOSITORIES[1], slots: sagaSlots }],
-    ['tokenatlas', { source: REPOSITORIES[2], slots: tokenatlasSlots }],
+    ['munin-memory', { source: REPOSITORIES[2], slots: muninSlots }],
+    ['tokenatlas', { source: REPOSITORIES[3], slots: tokenatlasSlots }],
   ]);
   for (const value of byRepository.values()) {
     value.slots = value.slots.map((slot) => Object.freeze({ ...slot, feature_refs: Object.freeze([...(slot.feature_refs ?? [])]) }));
@@ -135,4 +140,4 @@ function sourceForRepository(owner, name) {
   return EXPECTED_SLOTS.get(name)?.source ?? null;
 }
 
-module.exports = { sourceBranch, REPOSITORIES, EXPECTED_SLOTS, sourceForRepository, CONTRACT_ROOT };
+module.exports = { REPOSITORIES, EXPECTED_SLOTS, sourceForRepository, sourceBranch, CONTRACT_ROOT };
