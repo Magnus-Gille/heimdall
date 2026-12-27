@@ -5,12 +5,24 @@
 
 /* ---------- CARD -------------------------------------------------------- */
 .card {
+  position: relative;
   background: var(--surface-raised);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: var(--space-4);
   box-shadow: var(--shadow-card);
   min-width: 0;
+}
+.card::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  width: 10px;
+  height: 10px;
+  border-top: 2px solid var(--accent);
+  border-left: 2px solid var(--accent);
+  pointer-events: none;
 }
 .card-head {
   display: flex;
@@ -18,13 +30,16 @@
   justify-content: space-between;
   gap: var(--space-2);
   margin-bottom: var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
 }
 .card-title {
-  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   font-weight: var(--weight-bold);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
+  letter-spacing: 0.09em;
+  color: var(--accent);
 }
 .card-foot {
   margin-top: var(--space-3);
@@ -120,8 +135,8 @@ a.card:hover { text-decoration: none; border-color: var(--border-strong); transf
 /* ---------- KPI -------------------------------------------------------- */
 .kpi-row { display: flex; flex-wrap: wrap; gap: var(--space-5); }
 .kpi { display: flex; flex-direction: column; gap: 2px; }
-.kpi-val { font-size: var(--text-kpi); font-weight: var(--weight-bold); line-height: 1; font-variant-numeric: tabular-nums; color: var(--text-bright); }
-.kpi-label { font-size: var(--text-xs); color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.kpi-val { font-family: var(--font-mono); font-size: var(--text-kpi); font-weight: var(--weight-bold); line-height: 1; font-variant-numeric: tabular-nums; color: var(--text-bright); }
+.kpi-label { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
 
 /* ---------- OVERVIEW (landing hero + section heads) -------------------- */
 .overview-status .kpi-row { margin-top: var(--space-3); }

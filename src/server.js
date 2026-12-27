@@ -74,6 +74,8 @@ const { getObjectiveHistory, readObjectiveSourceState } = require('./code-health
 const { DEFAULT_SUBJECTIVE_SOURCE_CONFIG, readSubjectiveEvidence, filterSubjectiveEvidence } = require('./code-health/munin-export');
 const { loadCodeHealthRuntimeConfig } = require('./code-health/runtime-config');
 const { buildCodeHealthView, codeHealthPage, registeredRepositories } = require('./render/code-health');
+const { getHardwareTelemetry } = require('./hardware-telemetry');
+const { buildProjectCards, loadCodeHealthSummaries } = require('./project-cards');
 
 // Service names of the synthetic snapshots written outside the polled registry:
 // selfSnapshot → 'heimdall', m5Snapshot → 'm5-gateway', mcpSnapshot → 'munin-mcp'.
@@ -179,7 +181,9 @@ const STATIC_FILES = {
   '/css/timeline.css': { file: 'css/timeline.css', ct: 'text/css; charset=utf-8' },
   '/css/tickets.css': { file: 'css/tickets.css', ct: 'text/css; charset=utf-8' },
   '/css/code-health.css': { file: 'css/code-health.css', ct: 'text/css; charset=utf-8' },
+  '/css/command.css': { file: 'css/command.css', ct: 'text/css; charset=utf-8' },
   '/app.js': { file: 'app.js', ct: 'application/javascript; charset=utf-8' },
+  '/command-deck.js': { file: 'command-deck.js', ct: 'application/javascript; charset=utf-8' },
   '/reader.js': { file: 'reader.js', ct: 'application/javascript; charset=utf-8' },
 };
 
@@ -503,6 +507,46 @@ app.get('/api/overview/deploys', async (request, reply) => {
     .send(deploysGridFragment(getLatestServiceVersions(db), {
       exceptionsOnly: request.query.mode === 'exceptions',
     }));
+});
+
+// Unified Hardware Telemetry History API (online/offline availability + CPU/RAM/Temp series)
+app.get('/api/telemetry/history', async (request, reply) => {
+  const { host = 'all', range = '24h', from = null, to = null, points = null } = request.query || {};
+  if (host !== 'all' && !isValidMetricHost(db, host)) {
+    return reply.code(400).send({ error: 'Invalid host' });
+  }
+  const payload = getHardwareTelemetry(db, {
+    host,
+    range,
+    from,
+    to,
+    points,
+    now: now(),
+    thresholds: fleetConfig.thresholds,
+    aliases: fleetConfig.hostAliases,
+    baselineVersion: gitVersion,
+  });
+  return reply.header('Cache-Control', 'private, no-store').send(payload);
+});
+
+// Unified Project Operations Cards API (Plane tickets + runrate + Code Health + deploy drift)
+app.get('/api/command/projects', async (request, reply) => {
+  const [planeState, codeHealthByRepo] = await Promise.all([
+    plane.get(),
+    loadCodeHealthSummaries(db, {
+      now: now(),
+      enabled: codeHealthOptions.objectiveEnabled === true,
+      configured: codeHealthOptions.objectiveConfigured === true,
+      reader: codeHealthRead,
+    }),
+  ]);
+  const payload = buildProjectCards({
+    planeState,
+    codeHealthByRepo,
+    versions: getLatestServiceVersions(db),
+    now: now(),
+  });
+  return reply.header('Cache-Control', 'private, no-store').send(payload);
 });
 
 app.get('/projects', async (request, reply) => {
