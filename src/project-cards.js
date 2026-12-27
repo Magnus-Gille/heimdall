@@ -33,6 +33,7 @@ const PLANE_TO_REPO = Object.freeze({
   NOX: 'nox',
   CBATTLE: 'cbattle',
   MZERO: 'mzero',
+  TOKEN: 'tokenatlas',
 });
 
 const REPO_TO_PLANE = Object.freeze(
