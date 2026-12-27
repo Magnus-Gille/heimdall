@@ -11,7 +11,8 @@
 
 const { pageShell } = require('./shell');
 const { grid } = require('./cards');
-const { kpi, statusBadge, emptyState } = require('./components');
+const { statusBadge, emptyState } = require('./components');
+const { glass } = require('./round-scopes');
 const { esc } = require('./util');
 const {
   buildMachines,
@@ -29,10 +30,11 @@ const { driftStateFromRow } = require('../drift-compare');
  * Pure: roll fleet + services + alerts into the overview KPI view-model.
  * `machines` are already-derived fleet view-models (have `.state`); `snapshots`
  * are service snapshot rows (run through serviceView); `alertCount` is the number
- * of unresolved alerts. When supplied, `overallStatus` is the authoritative
+ * of unresolved alerts; `alerts` (their rows, optional) adds severity and titles,
+ * so a warning can read as caution and only a real fault as a fault. When supplied, `overallStatus` is the authoritative
  * database-backed status (including collector completeness/freshness).
  */
-function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, versions = [], overallStatus = null } = {}) {
+function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, alerts = null, versions = [], overallStatus = null } = {}) {
   // `fleet_hosts` also retains retired/aliased telemetry rows for history. They
   // are rendered only as explainable historical context and never count as
   // current fleet membership in the overview KPIs.
@@ -58,6 +60,8 @@ function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, ve
   let svcOk = 0;
   let svcWarn = 0;
   let svcDown = 0;
+  const downNames = [];
+  const warnNames = [];
   // "Behind" is unioned by service name across BOTH drift signals so the hero KPI
   // agrees with the Deployments section below it. Snapshot `deploy.drift` is rarely
   // populated (no descriptor self-reports it today); `service_versions.commits_behind`
@@ -72,8 +76,8 @@ function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, ve
       || v.pushReported
       || (v.kind === 'timer' && v.timer && v.timer.lastRun);
     const actionableStale = v.state === 'stale' && isActionableServiceException(s);
-    if ((monitorable && v.state === 'warn') || actionableStale) svcWarn += 1;
-    if (monitorable && v.state === 'crit') svcDown += 1;
+    if ((monitorable && v.state === 'warn') || actionableStale) { svcWarn += 1; warnNames.push(v.name); }
+    if (monitorable && v.state === 'crit') { svcDown += 1; downNames.push(v.name); }
     if (v.deploy && Number(v.deploy.drift) > 0) behindServices.add(s.service);
   }
   // Drift is counted from the explicit state, never from the raw number. The old
@@ -98,7 +102,26 @@ function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, ve
     && svcDown === 0 && svcWarn === 0 && count === 0
     && (!overallStatus || overallStatus.state === 'healthy');
 
+  const nameOf = (m) => m.label || m.hostname;
+  const m5 = snapshots.find((x) => x.service === 'm5-gateway');
+  const m5State = m5 ? serviceView(m5).state : null;
+
   return {
+    // Names behind each count, so a lamp can say what is wrong and not only how many.
+    names: {
+      fleetDown: monitoredMachines.filter((m) => m.state === 'offline' || (m.state === 'never-seen' && m.alertable !== false)).map(nameOf),
+      fleetLate: monitoredMachines.filter((m) => m.state === 'stale' || m.agentVersionState === 'drift').map(nameOf),
+      fleetAsleep: activeMachines.filter((m) => m.state === 'sleeping').map(nameOf),
+      svcDown: downNames,
+      svcWarn: warnNames,
+      behind: [...behindServices].sort(),
+    },
+    m5State,
+    // Without rows the severity is unknown, and an unknown alert counts as critical.
+    alertSeverity: count === 0 ? 'ok' : (Array.isArray(alerts) && alerts.length && !alerts.some((a) => /^(error|crit)/i.test((a && a.severity) || '')) ? 'warn' : 'crit'),
+    alertTitle: Array.isArray(alerts) && alerts[0] ? String(alerts[0].title || '') : '',
+    overallState: overallStatus ? overallStatus.state : null,
+    overallReason: overallStatus && Array.isArray(overallStatus.reasons) && overallStatus.reasons[0] ? String(overallStatus.reasons[0]) : '',
     fleetOnline, fleetOffline, fleetStale, fleetDrift, fleetTotal,
     svcOk, svcWarn, svcDown, svcTotal, svcDrift,
     // A measurement gap is reported, but it is NOT an outage: it must not colour
@@ -108,45 +131,78 @@ function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, ve
   };
 }
 
-/** The status-hero fragment (full-width card): banner + KPI row. Self-refreshing. */
+const LAMP = Object.freeze({
+  ok: 'M3.5 8.5L6.8 11.5L12.5 5L6.8 11.5Z',
+  warn: 'M8 3.5L12.8 12H3.2Z',
+  crit: 'M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5',
+});
+
+/** One jewel lamp: state is carried by shape, colour and words together. */
+function lamp({ state, label, detail, href, master = false }) {
+  return `<a class="lamp l-${state}${master ? ' master' : ''}" href="${esc(href)}"><i><svg viewBox="0 0 16 16" aria-hidden="true"><path d="${LAMP[state]}" fill="currentColor" stroke="currentColor" stroke-width="2"/></svg></i><span><b>${esc(label)}</b><small>${esc(detail)}</small></span></a>`;
+}
+
+/** "a, b" or "a and 3 more": a lamp has room for one short line. */
+function nameList(names, max = 2) {
+  return names.length <= max ? names.join(', ') : `${names[0]} and ${names.length - 1} more`;
+}
+
+/** The status lamps. Used by the page render and by /api/overview/status. */
 function overviewStatusFragment(status) {
   const {
     fleetOnline, fleetOffline, fleetStale, fleetDrift, fleetTotal,
     svcOk, svcWarn, svcDown, svcTotal, svcDrift, alertCount, allHealthy,
   } = status;
+  const names = status.names || { fleetDown: [], fleetLate: [], fleetAsleep: [], svcDown: [], svcWarn: [], behind: [] };
 
-  // Color only on actionable fleet problems — never on the benign sleeping/config-only gap.
-  const fleetState = fleetOffline > 0 ? 'crit' : (fleetStale > 0 || fleetDrift > 0 ? 'warn' : 'ok');
-  const svcState = svcDown > 0 ? 'crit' : (svcWarn > 0 ? 'warn' : 'ok');
-  const alertState = alertCount > 0 ? 'crit' : 'ok';
-  const driftState = svcDrift > 0 ? 'warn' : 'ok';
-
-  const kpis = [
-    kpi(`${fleetOnline}/${fleetTotal}`, 'Machines online', fleetState),
-    kpi(`${svcOk}/${svcTotal}`, 'Services healthy', svcState),
-    kpi(String(alertCount), alertCount === 1 ? 'Active alert' : 'Active alerts', alertState),
-    kpi(String(svcDrift), 'Services behind', driftState),
-  ].join('');
-
-  const banner = allHealthy
-    ? `<div class="overview-banner is-ok"><span class="status-dot is-ok" aria-hidden="true">✓</span> All systems nominal</div>`
-    : `<div class="overview-banner is-crit" role="alert"><span class="status-dot is-crit" aria-hidden="true">●</span> Attention needed</div>`;
-
-  return `<div class="card col-full overview-status">
-    <div class="card-head"><span class="card-title">System status</span></div>
-    ${banner}
-    <div class="kpi-row">${kpis}</div>
-  </div>`;
+  // Light only actionable problems, never the benign sleeping/config-only gap.
+  const lamps = [
+    {
+      state: fleetOffline > 0 ? 'crit' : (fleetStale > 0 || fleetDrift > 0 ? 'warn' : 'ok'),
+      label: `Fleet ${fleetOnline}/${fleetTotal} online`,
+      detail: fleetOffline > 0 ? `${nameList(names.fleetDown)} offline` : names.fleetLate.length ? `${nameList(names.fleetLate)} needs a look` : names.fleetAsleep.length ? `${nameList(names.fleetAsleep)} asleep` : 'every node reporting',
+      href: '/fleet',
+    },
+    {
+      state: svcDown > 0 ? 'crit' : (svcWarn > 0 ? 'warn' : 'ok'),
+      label: `Services ${svcOk}/${svcTotal}`,
+      detail: svcDown > 0 ? `${nameList(names.svcDown)} down` : svcWarn > 0 ? `${nameList(names.svcWarn)} needs a look` : 'none failing',
+      href: '/services',
+    },
+    ...(status.m5State ? [{
+      state: status.m5State === 'crit' ? 'crit' : status.m5State === 'ok' ? 'ok' : 'warn',
+      label: 'M5 inference',
+      detail: status.m5State === 'ok' ? 'ready for inference' : status.m5State === 'crit' ? 'gateway unhealthy' : 'gateway not answering',
+      href: '/services/m5-gateway',
+    }] : []),
+    {
+      state: status.alertSeverity || (alertCount > 0 ? 'crit' : 'ok'),
+      label: alertCount === 0 ? 'No alerts' : `${alertCount} active alert${alertCount === 1 ? '' : 's'}`,
+      detail: alertCount === 0 ? 'nothing pending' : (status.alertTitle || 'open the list').slice(0, 30),
+      href: '/alerts',
+    },
+    {
+      state: svcDrift > 0 ? 'warn' : 'ok',
+      label: svcDrift > 0 ? `Deploy drift ${svcDrift}` : 'Deploys synced',
+      detail: svcDrift > 0 ? nameList(names.behind) : 'running main',
+      href: '/services',
+    },
+  ];
+  const lit = lamps.filter((l) => l.state !== 'ok');
+  // computeOverallStatus() also watches collector freshness and the NAS, which have
+  // no lamp of their own. Its 'degraded' is the critical state, 'attention' a warning.
+  const worst = lit.some((l) => l.state === 'crit') || status.overallState === 'degraded' ? 'crit' : (allHealthy && !lit.length ? 'ok' : 'warn');
+  const master = {
+    state: worst, master: true, href: worst === 'ok' ? '/fleet' : '/alerts',
+    label: worst === 'crit' ? 'Fault' : worst === 'warn' ? 'Caution' : 'Nominal',
+    detail: worst === 'ok' ? 'All systems nominal' : (status.overallReason || lit.map((l) => l.label.toLowerCase())[0] || 'Attention needed').slice(0, 34),
+  };
+  return `<div class="lamps" role="status" aria-label="System status">${[master, ...lamps].map(lamp).join('')}</div>`;
 }
 
-/**
- * Grid-wrapped status hero. Used by BOTH the initial page render and the
- * /api/overview/status refresh endpoint, so the DOM shape is identical before
- * and after the swap (the `.col-full` card always has its `.grid` parent —
- * no layout shift on refresh).
- */
+/** Same markup before and after the refresh, so the header does not shift. */
 function overviewStatusSection(status) {
-  return grid([overviewStatusFragment(status)]);
+  return overviewStatusFragment(status);
 }
 
 /**
@@ -311,132 +367,86 @@ function overviewFleetMachines(machines = []) {
  */
 function overviewPage(gitVersion, deps = {}) {
   const {
-    db, now = Date.now(), thresholds, snapshots = [], alertCount = 0, versions = [], overallStatus = null,
+    db, now = Date.now(), thresholds, snapshots = [], alertCount = 0, alerts = null, versions = [], overallStatus = null,
   } = deps;
   const machines = overviewFleetMachines(buildMachines(db, now, thresholds, { baselineVersion: gitVersion }));
-  const status = buildOverviewStatus({ machines, snapshots, alertCount, versions, overallStatus });
+  const status = buildOverviewStatus({ machines, snapshots, alertCount, alerts, versions, overallStatus });
   const findings = findingsFromSnapshots(snapshots);
   const v = esc(gitVersion || 'dev');
 
-  const content = `<div class="cmd-deck">
-    <div class="cmd-banner">
-      <div class="cmd-banner-title">
-        <h1>HEIMDALL // COMMAND DECK</h1>
-        <span class="cmd-banner-sub">MU-TH-UR TELEMETRY &amp; PROJECT OPS</span>
+  const key = (attr, value, label, on = false) => `<button type="button" class="rkey" ${attr}="${value}" aria-pressed="${on}">${label}</button>`;
+  const opt = (attr, value, on = false) => `<button type="button" class="opt" ${attr}="${value}" aria-pressed="${on}">${value}</button>`;
+  const channelKeys = `<div class="kset" role="group" aria-label="Channel"><span class="kl">channel</span>${key('data-metric', 'temp_cpu_c', 'TEMP', true)}${key('data-metric', 'cpu_pct', 'CPU')}${key('data-metric', 'ram_used_pct', 'RAM')}${key('data-metric', 'stack', 'STACK')}</div>`;
+  const windowKeys = `<div class="kset" role="group" aria-label="Window"><span class="kl">window</span>${key('data-range', '6h', '06H')}${key('data-range', '24h', '24H', true)}${key('data-range', '7d', '07D')}${key('data-range', '30d', '30D')}</div>`;
+
+  const content = `<div id="cmd-lamps" class="lamps-w" hx-get="/api/overview/status" hx-trigger="every 30s" hx-swap="innerHTML">${overviewStatusSection(status)}</div>
+  <main>
+    <h1 class="sr">Command deck</h1>
+    <section id="hw-console" class="hero" aria-label="Fleet and thermal telemetry">
+      <div class="stage">
+        <div id="hw-hosts" class="orbit" role="group" aria-label="Host selector"></div>
+        <div class="tube"><div id="hw-tube" class="tube-f" role="img" aria-label="Fleet history"><div class="core" id="hw-core"><small>telemetry</small><b>—</b><em>waiting</em></div></div><div id="hw-hit" class="hit"></div></div>
+        <button type="button" class="rkey big k-reset" data-act="reset" disabled>RESET<br>ZOOM</button>
+        <button type="button" class="rkey big k-exp" data-act="flat" id="hw-expand">FLAT<br>[F]</button>
       </div>
-      <div class="cmd-banner-meta">
-        <span class="cmd-live-dot">LIVE LINK</span>
-        <span id="cmd-clock" class="mono">SYNC…</span>
-      </div>
-    </div>
-
-    ${sectionHead('M5 inference', '/services/m5-gateway', 'Models and details')}
-    ${grid([`<div class="card col-full" hx-get="/api/plugins/inference/m5-gateway/m5-overview" hx-trigger="load, every 60s" hx-swap="innerHTML">
-      <div class="m5-note">Loading M5 usage…</div>
-    </div>`])}
-
-    <div hx-get="/api/overview/status" hx-trigger="every 30s" hx-swap="innerHTML">
-      ${overviewStatusSection(status)}
-    </div>
-
-    <div id="hw-backdrop" class="hw-backdrop" aria-hidden="true"></div>
-    <section id="hw-console" class="hw-console" aria-label="Hardware Telemetry History">
-      <div class="hw-header">
-        <div class="hw-title-group">
-          <h2 class="hw-title">HARDWARE TELEMETRY // HISTORY</h2>
-          <span id="hw-window-label" class="hw-window-label">LOADING WINDOW…</span>
-        </div>
-        <div class="hw-controls">
-          <div class="hw-btn-group" role="group" aria-label="Metric selector">
-            <button type="button" class="hw-btn is-active" data-metric="temp_cpu_c">TEMP °C</button>
-            <button type="button" class="hw-btn" data-metric="cpu_pct">CPU %</button>
-            <button type="button" class="hw-btn" data-metric="ram_used_pct">RAM %</button>
-            <button type="button" class="hw-btn" data-metric="stack">STACK</button>
-          </div>
-          <div class="hw-btn-group" role="group" aria-label="Time range">
-            <button type="button" class="hw-btn" data-range="6h">6H</button>
-            <button type="button" class="hw-btn is-active" data-range="24h">24H</button>
-            <button type="button" class="hw-btn" data-range="7d">7D</button>
-            <button type="button" class="hw-btn" data-range="30d">30D</button>
-          </div>
-          <button type="button" id="hw-reset-zoom" class="hw-action-btn" disabled>RESET ZOOM</button>
-          <button type="button" id="hw-expand-btn" class="hw-action-btn is-accent">⤢ EXPAND [F]</button>
-        </div>
-      </div>
-
-      <div id="hw-hosts" class="hw-hosts" role="group" aria-label="Host selector"></div>
-      <div id="hw-readouts" class="hw-readouts"></div>
-      <div id="hw-ribbons" class="hw-ribbons"></div>
-
-      <div id="hw-chart-stage" class="hw-chart-stage">
-        <canvas id="hw-chart-canvas" aria-label="Hardware history chart"></canvas>
-        <div id="hw-zoom-box" class="hw-zoom-box" aria-hidden="true"></div>
-      </div>
-
-      <div class="hw-foot">
-        <span id="hw-shortcut-hint">DRAG ON GRAPH TO ZOOM · SCROLL TO ZOOM · DOUBLE-CLICK OR [R] RESET · [F] EXPAND</span>
-        <span id="hw-status-text">INITIALIZING…</span>
+      <div class="side">
+        <div class="tty">${glass()}<div class="tty-in"><div class="scroll" id="tty-log" role="log" aria-label="Terminal output" tabindex="0"></div>
+          <div class="prompt"><label for="tty-in">heimdall&gt;</label><input id="tty-in" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type help"></div></div></div>
+        <div class="kgrp">${channelKeys}${windowKeys}</div>
       </div>
     </section>
 
-    <section id="proj-deck" class="proj-deck" aria-label="Project Operations">
-      <div class="proj-toolbar">
-        <div class="proj-toolbar-left">
-          <h2 class="proj-toolbar-title">PROJECT OPERATIONS // REPOS &amp; TICKETS</h2>
-          <div id="proj-summary-pills" class="proj-summary-pills"></div>
-        </div>
-        <div class="proj-toolbar-right">
-          <div class="hw-btn-group" role="group" aria-label="Project filter">
-            <button type="button" class="hw-btn is-active" data-proj-filter="all">ALL</button>
-            <button type="button" class="hw-btn" data-proj-filter="open">OPEN TICKETS</button>
-            <button type="button" class="hw-btn" data-proj-filter="code-health">CODE HEALTH</button>
-          </div>
-          <select id="proj-sort" class="proj-sort" aria-label="Sort projects">
-            <option value="open">SORT: OPEN TICKETS</option>
-            <option value="runrate">SORT: RUNRATE / WK</option>
-            <option value="name">SORT: NAME</option>
-          </select>
-          <input id="proj-search" class="proj-search" type="search" placeholder="FILTER REPO / ID…" aria-label="Filter projects">
-        </div>
-      </div>
-      <div id="proj-grid" class="proj-grid">
-        <div class="card col-full"><div class="loading">Syncing Plane tickets and Code Health snapshots…</div></div>
-      </div>
+    <section id="proj-deck" class="ops" aria-label="Project manifest">
+      <div class="tty">${glass()}<div class="tty-in">
+        <h2 class="ln cmd">heimdall&gt; <span id="proj-cmd">projects --show all --sort open</span></h2>
+        <div class="opts"><span>show</span>${opt('data-proj-filter', 'all', true)}${opt('data-proj-filter', 'open')}${opt('data-proj-filter', 'measured')}<span class="gap">sort</span>${opt('data-proj-sort', 'open', true)}${opt('data-proj-sort', 'runrate')}${opt('data-proj-sort', 'name')}<label for="proj-search" class="gap">grep</label><input id="proj-search" type="text" autocomplete="off" spellcheck="false" placeholder="repo or ID"></div>
+        <div class="pj-w"><table class="pj"><thead><tr><th scope="col" class="l" data-col="name">id</th><th scope="col" class="l x">repo</th><th scope="col" class="l x">deploy</th><th scope="col" data-col="open">open</th><th scope="col">act</th><th scope="col" data-col="runrate">run/wk</th><th scope="col" class="x">7d</th><th scope="col" class="x">30d</th><th scope="col" class="l">8 weeks</th><th scope="col" class="l x">cycle</th><th scope="col">cov</th><th scope="col">ci</th><th scope="col" class="x">cplx</th><th scope="col" class="x">un/reg</th></tr></thead><tbody id="proj-rows"></tbody></table></div>
+        <div class="ln muted proj-n" id="proj-note">Reading Plane tickets and code health</div>
+      </div></div>
+      <div class="dw"><div class="dial" id="proj-dial" role="img" aria-label="No project selected"></div><table class="leg"><tbody id="proj-leg"></tbody></table></div>
     </section>
 
-    <div class="sys-attention">
+    <div id="hw-flat" class="xp" role="dialog" aria-label="Flat oscilloscope" hidden>
+      <div class="sl"><h2 class="disp">Flat scope</h2><span id="hw-foot"></span><span><b id="hw-from"></b> to <b id="hw-to"></b> UTC</span></div>
+      <div class="xp-b"><div class="xp-g" id="hw-fhosts" role="group" aria-label="Host selector"></div>
+        <div class="tty">${glass('#060c08')}<div class="plot">
+          <div class="rb-cap" id="hw-rbcap"><span>heimdall&gt; <span id="hw-arg"></span></span><span class="rb-key"><i class="g-online"></i>online</span><span class="rb-key"><i class="g-stale"></i>stale</span><span class="rb-key"><i class="g-offline"></i>offline</span><span class="rb-key"><i class="g-sleeping"></i>sleep</span><span class="rb-key"><i class="g-nodata"></i>no data</span></div>
+          <div class="sc-yl" id="hw-yl"></div><div class="scope" id="hw-scope"></div><div class="sc-yr" id="hw-yr"></div><div class="sc-x" id="hw-x"></div>
+          <div class="fhit" id="hw-fhit"><i class="cur" id="hw-fcur" hidden></i><div class="lock" id="hw-flock" hidden><span></span></div></div>
+        </div></div></div>
+      <div class="xp-k">${channelKeys}${windowKeys}<div class="kset end"><button type="button" class="rkey" data-act="reset" disabled>RST</button><button type="button" class="rkey c-amber" data-act="flat" id="hw-close">ESC</button></div></div>
+    </div>
+
+    <details class="more"><summary>attention lists and M5 usage</summary>
+      ${sectionHead('M5 inference', '/services/m5-gateway', 'Models and details')}
+      ${grid([`<div class="card col-full" hx-get="/api/plugins/inference/m5-gateway/m5-overview" hx-trigger="load, every 60s" hx-swap="innerHTML">
+        <div class="m5-note">Loading M5 usage…</div>
+      </div>`])}
       ${sectionHead('Fleet attention', '/fleet', 'View fleet')}
       <div hx-get="/api/overview/fleet" hx-trigger="every 30s" hx-swap="innerHTML">
         ${fleetGridFragment(db, now, thresholds, { exceptionsOnly: true, excludeHostnames: ['m5'], baselineVersion: gitVersion })}
       </div>
-
       ${sectionHead('Service attention', '/services', 'View services')}
       <div hx-get="/api/services/grid?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
         ${servicesGridFragment(snapshots, { exceptionsOnly: true })}
       </div>
-
       ${findings.length ? `${sectionHead('Findings')}
       ${findingsFragment(findings)}` : ''}
-
       ${sectionHead('Deployment attention')}
       <div hx-get="/api/overview/deploys?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
         ${deploysGridFragment(versions, { exceptionsOnly: true })}
       </div>
-    </div>
-  </div>`;
+    </details>
+  </main>`;
 
   return pageShell({
     title: 'Heimdall — Command Deck',
     active: '/',
     gitVersion,
     content,
-    charts: false,
+    console: true,
     head: `  <link rel="stylesheet" href="/css/inference.css?v=${v}">
-  <link rel="stylesheet" href="/css/command.css?v=${v}">
-  <script src="/chart.umd.min.js"></script>
-  <script src="/chartjs-adapter-date-fns.bundle.min.js"></script>
   <script src="/command-deck.js?v=${v}" defer></script>`,
-    lastUpdated: true,
   });
 }
 

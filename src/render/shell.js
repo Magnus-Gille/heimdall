@@ -25,6 +25,29 @@ const NAV = [
   { href: '/read',          label: 'Read' },
 ];
 
+/** Routes in the console header. The rest of NAV moves to its footer, so nothing is lost. */
+const CONSOLE_NAV = Object.freeze({
+  '/': 'command', '/fleet': 'fleet', '/services': 'services', '/supervision': 'units',
+  '/alerts': 'alerts', '/tickets': 'tickets', '/code-health': 'code-health', '/read': 'read',
+});
+
+function consoleHeader(active, v) {
+  const links = NAV.filter((item) => CONSOLE_NAV[item.href]).map((item) => {
+    const badge = item.badge ? '<span class="nav-badge-mount" hx-get="/api/alerts/count" hx-trigger="load, every 60s" hx-swap="innerHTML"></span>' : '';
+    return `<a href="${esc(item.href)}"${item.href === active ? ' aria-current="page"' : ''}>${esc(CONSOLE_NAV[item.href])}${badge}</a>`;
+  }).join('');
+  return `<header class="hd">
+    <a class="hd-id disp" href="/">Heimdall<i class="caret" aria-hidden="true"></i></a>
+    <nav class="hd-nav" aria-label="Primary">${links}</nav>
+    <div class="hd-t"><span>rev ${v}</span><time id="cmd-clock"></time></div>
+  </header>`;
+}
+
+function consoleFooter() {
+  const links = NAV.filter((item) => !CONSOLE_NAV[item.href]).map((item) => `<a href="${esc(item.href)}">${esc(item.label.toLowerCase())}</a>`).join('');
+  return `<footer class="ft">${links}<span class="end last-updated" hx-get="/api/card/last-updated" hx-trigger="load, every 30s" hx-swap="innerHTML"></span></footer>`;
+}
+
 function renderNav(active) {
   return NAV.map((item) => {
     const isActive = item.href === active ? ' class="active"' : '';
@@ -40,7 +63,9 @@ function renderNav(active) {
 
 /**
  * Render a full HTML page.
- * opts: { title, active, gitVersion, content, head, charts, lastUpdated }
+ * opts: { title, active, gitVersion, content, head, charts, lastUpdated, console }
+ * `console: true` swaps the header, footer and layout.css for the round console
+ * chrome (css/console.css). Pages that do not ask for it are unchanged.
  */
 function pageShell(opts = {}) {
   const {
@@ -51,6 +76,7 @@ function pageShell(opts = {}) {
     head = '',
     charts = false,
     lastUpdated = false,
+    console: consoleChrome = false,
   } = opts;
 
   const v = esc(gitVersion || 'dev');
@@ -71,15 +97,19 @@ function pageShell(opts = {}) {
   <meta name="color-scheme" content="dark light">
   <title>${esc(title)}</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👁</text></svg>">
-  <link rel="stylesheet" href="/css/tokens.css?v=${v}">
-  <link rel="stylesheet" href="/css/layout.css?v=${v}">
+  ${consoleChrome ? `<link rel="stylesheet" href="/css/fonts.css?v=${v}">\n  ` : ''}<link rel="stylesheet" href="/css/tokens.css?v=${v}">
+  <link rel="stylesheet" href="/css/${consoleChrome ? 'console' : 'layout'}.css?v=${v}">
   <link rel="stylesheet" href="/css/components.css?v=${v}">
   <script src="/app.js?v=${v}"></script>
   <script src="/htmx.min.js"></script>${chartHead}
 ${head}
 </head>
 <body>
-  <header class="app-header">
+${consoleChrome ? `<div class="crt">
+  ${consoleHeader(active, v)}
+  ${content}
+  ${consoleFooter()}
+</div>` : `  <header class="app-header">
     <a href="/" class="brand">
       <img src="/heimdall-logo.png" alt="" class="brand-logo">
       <span class="brand-name">Heimdall</span>
@@ -98,7 +128,7 @@ ${head}
   <footer class="app-footer">
     <span>Heimdall v${v}</span>
     <span>Bifröst watch</span>
-  </footer>${chartFoot}
+  </footer>`}${chartFoot}
 </body>
 </html>`;
 }

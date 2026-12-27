@@ -95,3 +95,10 @@ The adapter's browser bundle includes date-fns 2.19.0:
 >
 > date-fns is licensed under the [MIT license](http://kossnocorp.mit-license.org).
 > Read more about MIT at [TLDRLegal](https://tldrlegal.com/license/mit-license).
+
+## Michroma and IBM Plex Mono (Latin subsets)
+
+- Vendored files: `public/fonts/*.woff2`
+- Upstream sources: <https://github.com/googlefonts/Michroma-font>, <https://github.com/IBM/plex>
+- License: SIL Open Font License 1.1, full texts in
+  `public/fonts/LICENSE-Michroma.txt` and `public/fonts/LICENSE-IBM-Plex-Mono.txt`
