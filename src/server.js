@@ -1375,7 +1375,7 @@ app.addHook('onSend', async (request, reply, payload) => {
   return payload;
 });
 
-return { app, db, serviceConfigs, getRuntimeVersion: () => gitVersion };
+return { app, db, serviceConfigs, plane, getRuntimeVersion: () => gitVersion };
 } // end buildApp
 
 module.exports = { buildApp };
@@ -1401,7 +1401,7 @@ const startupRegistry = loadServicesWithMeta();
 assertSafeStartupTargets(startupRegistry.services);
 loadDiskThresholds();
 
-const { app, db, serviceConfigs, getRuntimeVersion } = buildApp();
+const { app, db, serviceConfigs, plane, getRuntimeVersion } = buildApp();
 
 app.listen({ host: HOST, port: PORT }, (err, address) => {
   if (err) {
@@ -1457,11 +1457,16 @@ app.listen({ host: HOST, port: PORT }, (err, address) => {
   setTimeout(runDiscovery, 3000);
   const discoveryTimer = setInterval(runDiscovery, 60000);
   if (discoveryTimer.unref) discoveryTimer.unref();
+
+  // Pre-warm Plane ticket cache on boot and keep it fresh in the background
+  // so /, /tickets, and /api/agent/brief never block on a cold Plane fetch.
+  plane.start();
 });
 
 // Graceful shutdown
 process.on('SIGTERM', () => {
   console.log('SIGTERM received, shutting down...');
+  plane.stop();
   app.close().then(() => {
     db.close();
     process.exit(0);
@@ -1470,6 +1475,7 @@ process.on('SIGTERM', () => {
 
 process.on('SIGINT', () => {
   console.log('SIGINT received, shutting down...');
+  plane.stop();
   app.close().then(() => {
     db.close();
     process.exit(0);

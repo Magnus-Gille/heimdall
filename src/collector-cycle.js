@@ -62,11 +62,13 @@ const REMOTE_PROBE_SECTION_CONTRACT = Object.freeze([
   },
   {
     name: 'time-machine-mtime',
+    optional: true,
     expected: 'numeric epoch timestamp',
     validate: (section) => /^\s*\d+(?:\.\d+)?\s*$/.test(section),
   },
   {
     name: 'time-machine-size',
+    optional: true,
     expected: 'numeric byte count and path',
     validate: (section) => /^\s*\d+\s+\S+\s*$/.test(section),
   },
@@ -368,7 +370,8 @@ function classifyRemoteProbePayload(rawOutput, payload, observedAt) {
   } else {
     const sections = rawOutput.split('---\n');
     const missing = sections.reduce((result, section, index) => {
-      if (section.trim() === '') result.push(`section ${index} (${REMOTE_PROBE_SECTIONS[index]})`);
+      const contract = REMOTE_PROBE_SECTION_CONTRACT[index];
+      if (!contract?.optional && section.trim() === '') result.push(`section ${index} (${REMOTE_PROBE_SECTIONS[index]})`);
       return result;
     }, []);
     const malformed = sections.reduce((result, section, index) => {

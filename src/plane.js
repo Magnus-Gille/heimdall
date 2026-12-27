@@ -292,7 +292,29 @@ function createPlaneClient({ env = process.env, fetchImpl = globalThis.fetch, no
     };
   }
 
-  return { get, refresh };
+  let warmTimer = null;
+
+  function start(intervalMs = Math.max(1000, Math.floor(ttlMs * 0.8))) {
+    const cfg = settings(env);
+    if (!cfg.baseUrl || !cfg.apiKey || typeof fetchImpl !== 'function') return null;
+    if (warmTimer) return warmTimer;
+    refresh();
+    warmTimer = setInterval(() => {
+      const backingOff = lastFailureAt && now() - lastFailureAt < FAILURE_BACKOFF_MS;
+      if (!backingOff) refresh();
+    }, intervalMs);
+    if (typeof warmTimer.unref === 'function') warmTimer.unref();
+    return warmTimer;
+  }
+
+  function stop() {
+    if (warmTimer) {
+      clearInterval(warmTimer);
+      warmTimer = null;
+    }
+  }
+
+  return { get, refresh, start, stop };
 }
 
 module.exports = { createPlaneClient, buildSnapshot, listAll, settings, weekStart, DEFAULT_PROJECTS, GROUPS };

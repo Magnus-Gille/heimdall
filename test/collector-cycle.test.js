@@ -182,6 +182,17 @@ describe('probe payload classification', () => {
     const missing = classifyRemoteProbePayload(missingSection.join('---\n'), payload, NOW);
     assert.equal(missing.status, 'partial');
     assert.deepEqual(missing.missing, [`section 7 (${REMOTE_PROBE_SECTIONS[7]})`]);
+
+    // Optional Time Machine sections may be empty when no sparsebundle is present,
+    // while malformed non-empty Time Machine values are still rejected.
+    const withoutTimeMachine = validSections.split('---\n');
+    withoutTimeMachine[5] = '';
+    withoutTimeMachine[6] = '';
+    assert.equal(classifyRemoteProbePayload(withoutTimeMachine.join('---\n'), payload, NOW).status, 'success');
+
+    const badTimeMachine = validSections.split('---\n');
+    badTimeMachine[5] = 'not-a-timestamp';
+    assert.equal(classifyRemoteProbePayload(badTimeMachine.join('---\n'), payload, NOW).status, 'malformed');
   });
 
   it('requires the declared probe contract and deadline diagnostics', () => {

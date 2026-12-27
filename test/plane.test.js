@@ -129,6 +129,23 @@ describe('createPlaneClient', () => {
     assert.equal(r.snapshot, null);
     assert.equal(r.error, 'Plane unreachable');
   });
+
+  it('pre-warms the cache when started and cleans up on stop', async () => {
+    const { fetchImpl, calls } = fakePlane();
+    const c = createPlaneClient({ env, fetchImpl, ttlMs: 60000 });
+    const timer = c.start(60000);
+    assert.ok(timer);
+    try {
+      const r = await c.get();
+      assert.equal(r.snapshot.projects.length, 1);
+      const countAfterWarm = calls.length;
+      assert.ok(countAfterWarm > 0);
+      await c.get();
+      assert.equal(calls.length, countAfterWarm);
+    } finally {
+      c.stop();
+    }
+  });
 });
 
 describe('ticketsPage', () => {
