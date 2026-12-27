@@ -18,7 +18,7 @@
     },
     {
       "repository": "Magnus-Gille/munin-memory",
-      "revision": "fccc3685c4646a0f2c06a2a1337829825946df80",
+      "revision": "442b739df9cb9e94d9d8ffaca6e9893a807a74f8",
       "source_path": "scripts/code-health/slots.json",
       "local_path": "registries/munin-memory/slots.json",
       "source_git_blob": "6d815a4b945f316ec105c7b0d880609b461e17ab",
