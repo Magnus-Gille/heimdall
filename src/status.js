@@ -1,6 +1,6 @@
 'use strict';
 
-const { getActiveAlerts, getLatestMetrics, getLastCollectionTime } = require('./db');
+const { getActiveAlerts, getLatestMetrics, getLastCollectionTime, getAlertDeliveryTrouble } = require('./db');
 const { getState } = require('./nas-state');
 const { readHuginTasks } = require('./hugin');
 
@@ -12,6 +12,15 @@ function computeOverallStatus(db) {
   const reasons = [];
   let hasCritical = false;
   let hasWarning = false;
+
+  // 0. The alarm channel itself. A critical alert that cannot be delivered is
+  // invisible everywhere except here, so this goes first (the overview shows the
+  // first reason) and cannot depend on the channel that is failing (HEIM-118).
+  const delivery = getAlertDeliveryTrouble(db);
+  if (delivery) {
+    hasCritical = true;
+    reasons.push(`Alerts not delivered: ${delivery.lastError} (${delivery.count} critical)`);
+  }
 
   // 1. Check active alerts. Overall status reflects ALL active alerts, including
   // acknowledged ones: dismissing is "I've seen it" (it clears the Alerts tab + nav
