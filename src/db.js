@@ -503,6 +503,23 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // Daily reminder for critical alerts that stay open (HEIM-117). A critical
+    // alert notified once and then left open for days was silent. Reminders are
+    // due REMINDER_INTERVAL after notification_sent_at, so every already-notified
+    // open alert is re-stamped to "now" here: the first start after deploy must
+    // not replay every standing incident at once.
+    version: 17,
+    run(db) {
+      const hasAlerts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'alerts'").get();
+      if (!hasAlerts) return;
+      db.prepare(`
+        UPDATE alerts SET notification_sent_at = ?
+        WHERE severity = 'critical' AND resolved_at IS NULL
+          AND notification_sent_at IS NOT NULL AND notification_sent_at <> 'backfilled'
+      `).run(new Date().toISOString());
+    },
+  },
 ];
 
 function openDatabase(dbPath) {
@@ -790,18 +807,26 @@ function resolveAlertById(db, id) {
 }
 
 /** Pending, retry-due critical alerts. Repeated active observations share one row. */
+const REMINDER_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
 function getPendingCriticalAlertNotifications(db, nowIso, limit = 3) {
+  // 'backfilled' (pre-outbox rows) sorts after any ISO timestamp, so it never
+  // becomes a reminder.
+  const reminderCutoffIso = new Date(Date.parse(nowIso) - REMINDER_INTERVAL_MS).toISOString();
   return db.prepare(`
     SELECT id, host, category, severity, title, detail, source,
-           notification_attempts
+           notification_attempts, notification_sent_at
     FROM alerts
     WHERE resolved_at IS NULL
       AND severity = 'critical'
-      AND notification_sent_at IS NULL
+      AND (
+        notification_sent_at IS NULL
+        OR ((acknowledged IS NULL OR acknowledged = 0) AND notification_sent_at <= ?)
+      )
       AND (notification_next_attempt_at IS NULL OR notification_next_attempt_at <= ?)
-    ORDER BY created_at ASC, id ASC
+    ORDER BY (notification_sent_at IS NOT NULL) ASC, created_at ASC, id ASC
     LIMIT ?
-  `).all(nowIso, limit);
+  `).all(reminderCutoffIso, nowIso, limit);
 }
 
 function markCriticalAlertNotificationSent(db, id, sentAt) {
@@ -1554,6 +1579,7 @@ module.exports = {
   acknowledgeAlert,
   resolveAlertById,
   getPendingCriticalAlertNotifications,
+  REMINDER_INTERVAL_MS,
   markCriticalAlertNotificationSent,
   markCriticalAlertNotificationFailed,
   insertServiceVersion,

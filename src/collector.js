@@ -318,6 +318,7 @@ async function run() {
           console.log(`  NAS: ${rows.length} metrics collected (healthy)`);
         } else if (total === 0 || failures >= total) {
           recordState(db, STATES.DEGRADED, 'All probes failed');
+          syncNasAlert(db, STATES.DEGRADED, 'All probes failed', { noData: true });
           logEvent(db, 'nas', 'system', 'error',
             'NAS SSH succeeded but all probes failed', null, 'collector');
           console.log('  NAS: degraded (all probes failed)');
@@ -821,6 +822,13 @@ async function run() {
     if (r.fired.length) console.log(`  Alert engine: firing ${r.fired.length} (${r.fired.join(', ')})`);
   } catch (err) {
     console.error('  Alert engine failed:', err.message);
+  }
+
+  // 9b-1. Pushed panels with a declared cadence that went silent (HEIM-117).
+  try {
+    require('./panel-freshness').checkPanelFreshness(db);
+  } catch (err) {
+    console.error('  Panel freshness check failed:', err.message);
   }
 
   // 9b-2. Close alerts nothing can resolve any more. Runs AFTER every evaluator

@@ -129,6 +129,7 @@
       "critical_after_intervals": 12
     }
   },
+  "panel_freshness": {},
   "disk_volumes": {
     "disk_used_pct_sd": {
       "purpose": "general",

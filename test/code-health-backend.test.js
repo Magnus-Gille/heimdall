@@ -277,7 +277,7 @@ function memoryDb() { return openDatabase(':memory:'); }
 describe('code-health objective backend', () => {
   it('migrates forward and leaves collection explicitly unconfigured by default', async () => {
     const db = memoryDb();
-    assert.equal(db.pragma('user_version', { simple: true }), 16);
+    assert.equal(db.pragma('user_version', { simple: true }), 17);
     let calls = 0;
     const result = await collectObjectiveReports({ db, clock: () => new Date(NOW), transport: {
       listArtifacts: async () => { calls += 1; return []; },

@@ -132,3 +132,42 @@ describe('syncNasAlert (HEIM-117)', () => {
     db.close();
   });
 });
+
+describe('syncNasAlert follow-ups (HEIM-117)', () => {
+  const { syncNasAlert, NAS_ALERT_TITLE } = require('../src/nas-state');
+  const { getActiveAlerts, createAlert } = require('../src/db');
+  const { reapStaleAlerts } = require('../src/alert-reaper');
+
+  it('raises the alert when SSH works but every probe failed (noData)', () => {
+    const db = tmpDb();
+    syncNasAlert(db, STATES.DEGRADED, 'All probes failed', { noData: true });
+    const a = getActiveAlerts(db).find((x) => x.title === NAS_ALERT_TITLE);
+    assert.ok(a);
+    assert.match(a.detail, /no probe returned data/);
+    db.close();
+  });
+
+  it('keeps open backup alerts alive past the reaper window while the NAS is down', () => {
+    const db = tmpDb();
+    createAlert(db, 'nas', 'backup', 'critical', 'Backup stale: Munin DB', 'old');
+    const old = new Date(Date.now() - 8 * 3600000).toISOString();
+    db.prepare('UPDATE alerts SET last_observed_at = ?, created_at = ?').run(old, old);
+    syncNasAlert(db, STATES.UNREACHABLE);
+    reapStaleAlerts(db);
+    const titles = getActiveAlerts(db).map((x) => x.title);
+    assert.ok(titles.includes('Backup stale: Munin DB'));
+    assert.ok(titles.includes(NAS_ALERT_TITLE));
+    db.close();
+  });
+
+  it('does not touch backup alerts of other hosts', () => {
+    const db = tmpDb();
+    createAlert(db, 'control-node', 'backup', 'critical', 'Other', 'x');
+    const old = new Date(Date.now() - 8 * 3600000).toISOString();
+    db.prepare('UPDATE alerts SET last_observed_at = ?, created_at = ?').run(old, old);
+    syncNasAlert(db, STATES.UNREACHABLE);
+    reapStaleAlerts(db);
+    assert.ok(!getActiveAlerts(db).some((x) => x.title === 'Other'));
+    db.close();
+  });
+});
