@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto');
 const { checkFleetAuth } = require('./fleet/auth');
 const {
   insertSyntheticJourney, getSyntheticJourneyHistory,
-  createAlert, resolveAlertByDedupKey,
+  createAlert, resolveAlertByDedupKey, getLastSyntheticJourneyReceivedAt,
 } = require('./db');
 
 const MUNIN_URL = 'http://127.0.0.1:3030/mcp';
@@ -37,6 +37,9 @@ const JOURNEY_SPECS = Object.freeze({
   'gateway-model-readiness': Object.freeze({
     label: 'Gateway → model readiness', producer: 'gille-inference',
     steps: Object.freeze(['gateway-readiness', 'model-readiness']), latencyTargetMs: 5000,
+    // Producer pushes every 5 min (valid 15). No accepted report for this long
+    // means the producer or its path is down (HEIM-120).
+    silenceAfterMinutes: 30,
   }),
 });
 
@@ -372,7 +375,32 @@ function evaluateJourneyAlerts(db, journeyId, options = {}) {
   if (objective.state === 'fail') {
     createAlert(db, 'control-node', 'journey', 'warning', `${spec.label} objective breached`, `success=${objective.successRate}; p95_ms=${objective.p95LatencyMs}; samples=${objective.sampleCount}`, { dedup_key: objectiveKey, source: 'synthetic-journey' });
   } else if (objective.state === 'pass') resolveAlertByDedupKey(db, objectiveKey);
-  return { latest, objective };
+  const silence = evaluateJourneySilence(db, journeyId, options);
+  return { latest, objective, silence };
+}
+
+/**
+ * Warn when a pushed journey has gone silent. Counted from the last accepted
+ * report (Heimdall's receive clock, not the producer's), off until the first one
+ * arrived, and cleared by the next accepted report (here or at ingest).
+ */
+function evaluateJourneySilence(db, journeyId, options = {}) {
+  const spec = JOURNEY_SPECS[journeyId];
+  if (!spec || !Number.isFinite(spec.silenceAfterMinutes)) return { state: 'off' };
+  const key = `journey:${journeyId}:silence`;
+  const lastAt = getLastSyntheticJourneyReceivedAt(db, journeyId);
+  const lastMs = lastAt ? Date.parse(lastAt) : NaN;
+  if (!Number.isFinite(lastMs)) return { state: 'off' };
+  const now = options.now == null ? Date.now() : Number(options.now);
+  const ageMin = (now - lastMs) / 60000;
+  if (ageMin > spec.silenceAfterMinutes) {
+    createAlert(db, 'control-node', 'journey', 'warning', `${spec.label} silent`,
+      `No accepted report for ${Math.floor(ageMin)} min (alert after ${spec.silenceAfterMinutes} min); last received ${new Date(lastMs).toISOString()}`,
+      { dedup_key: key, source: 'synthetic-journey' });
+    return { state: 'silent', ageMinutes: ageMin };
+  }
+  resolveAlertByDedupKey(db, key);
+  return { state: 'ok', ageMinutes: ageMin };
 }
 
 function ingestSyntheticJourney(db, options = {}) {
@@ -392,6 +420,7 @@ function ingestSyntheticJourney(db, options = {}) {
   try {
     const stored = insertSyntheticJourney(db, options.body);
     if (!stored.ok) return { status: 409, body: { error: 'synthetic journey replay rejected', reason: stored.code } };
+    if (!stored.replay) resolveAlertByDedupKey(db, `journey:${options.body.journey_id}:silence`);
     return { status: 200, body: { ok: true, replay: stored.replay, journey_id: options.body.journey_id, attempt_id: options.body.attempt_id } };
   } catch (error) {
     options.logger?.error?.({ err: error }, 'synthetic journey persistence failed');
@@ -402,6 +431,6 @@ function ingestSyntheticJourney(db, options = {}) {
 module.exports = {
   JOURNEY_SPECS, MUNIN_URL, MIMIR_SENTINEL_PATH,
   validateJourneyOutcome, projectJourneyOutcome, computeJourneyObjectives,
-  runMuninReadJourney, runMimirMetadataJourney, evaluateJourneyAlerts,
+  runMuninReadJourney, runMimirMetadataJourney, evaluateJourneyAlerts, evaluateJourneySilence,
   ingestSyntheticJourney,
 };

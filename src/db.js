@@ -1528,6 +1528,12 @@ function getSyntheticJourneyHistory(db, journeyId, limit = 288) {
   `).all(journeyId, bounded).map(hydrateSyntheticJourney).filter(Boolean);
 }
 
+/** Wall-clock time Heimdall last accepted a report for this journey, or null. */
+function getLastSyntheticJourneyReceivedAt(db, journeyId) {
+  const row = db.prepare('SELECT MAX(received_at) AS at FROM synthetic_journeys WHERE journey_id = ?').get(journeyId);
+  return row && row.at ? row.at : null;
+}
+
 function getLatestSyntheticJourneys(db) {
   return db.prepare(`
     SELECT current.payload
@@ -1586,6 +1592,7 @@ module.exports = {
   insertSyntheticJourney,
   getSyntheticJourneyHistory,
   getLatestSyntheticJourneys,
+  getLastSyntheticJourneyReceivedAt,
   getSyntheticJourneysInWindow,
   pruneSyntheticJourneys,
   isRetiredPushedPanel,
