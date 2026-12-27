@@ -18,7 +18,7 @@
 
 const DEFAULT_PROJECTS = [
   'GRIM', 'MUNIN', 'HUGIN', 'INFER', 'BROKKR', 'GOPS', 'CCONF', 'HEIM', 'MIMIR',
-  'SKULD', 'RATA', 'MZERO', 'SKILLS', 'SKILLSP', 'NOX', 'CBATTLE', 'SWARM',
+  'SKULD', 'RATA', 'MZERO', 'SKILLS', 'SKILLSP', 'NOX', 'CBATTLE', 'SWARM', 'TOKEN',
 ];
 const GROUPS = ['backlog', 'unstarted', 'started', 'completed', 'cancelled'];
 const REQUEST_TIMEOUT_MS = 8000;
