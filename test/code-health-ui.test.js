@@ -559,3 +559,61 @@ describe('objective collection status banner', () => {
     }
   });
 });
+
+describe('code-health trend graphs', () => {
+  it('renders inline SVG trend charts for multi-point measured series and skips unmeasured slots', () => {
+    const view = buildCodeHealthView({
+      repoName: 'gille-inference',
+      days: 90,
+      now: NOW,
+      objectiveHistory: {
+        as_of: NOW,
+        retention_months: 6,
+        slots: [
+          {
+            slot_ref: 'coverage:repository',
+            metric: 'coverage',
+            scope: 'repository',
+            latest: {
+              kind: 'snapshot', status: 'measured', current_status: 'measured',
+              observed_at: '2026-10-10T10:00:00Z', collected_at: '2026-10-10T10:05:00Z',
+              commit: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', series_key: 'cov-v1',
+              payload: { covered: 60, eligible: 100 },
+            },
+            points: [
+              {
+                kind: 'snapshot', status: 'measured', current_status: 'measured',
+                observed_at: '2026-10-01T10:00:00Z', collected_at: '2026-10-01T10:05:00Z',
+                commit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', series_key: 'cov-v1',
+                payload: { covered: 50, eligible: 100 },
+              },
+              {
+                kind: 'snapshot', status: 'unknown', current_status: 'unknown',
+                observed_at: '2026-10-05T10:00:00Z', collected_at: '2026-10-05T10:05:00Z',
+                reason: 'incomplete-input',
+              },
+              {
+                kind: 'snapshot', status: 'measured', current_status: 'measured',
+                observed_at: '2026-10-10T10:00:00Z', collected_at: '2026-10-10T10:05:00Z',
+                commit: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', series_key: 'cov-v1',
+                payload: { covered: 60, eligible: 100 },
+              },
+            ],
+          },
+        ],
+      },
+      objectiveSource: { status: 'current', last_success_at: NOW },
+    });
+
+    const covSection = view.objective.find((m) => m.id === 'coverage');
+    assert.equal(covSection.slots[0].series.length, 2); // unknown point excluded, never faked as 0
+    assert.equal(covSection.slots[0].series[0].value, 50);
+    assert.equal(covSection.slots[0].series[1].value, 60);
+
+    const html = codeHealthPage('test', view);
+    assert.match(html, /class="ch-chart-svg"/);
+    assert.match(html, /class="ch-chart-line"/);
+    assert.match(html, /Δ \+10%/);
+    assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  });
+});

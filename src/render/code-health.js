@@ -6,6 +6,7 @@ const { REPOSITORIES } = require('../code-health/registry');
 const { REJECTION_REASONS } = require('../code-health/collection-status');
 
 const MAX_HISTORY_POINTS = 12;
+const MAX_SERIES_POINTS = 60;
 const MAX_EVIDENCE_ROWS = 6;
 const CI_CONCLUSIONS = Object.freeze(['success', 'failure', 'infra_failure', 'cancelled', 'skipped', 'pending', 'unknown']);
 const CI_ELIGIBLE_CONCLUSIONS = new Set(['success', 'failure', 'infra_failure']);
@@ -173,6 +174,31 @@ function metricDisplay(metricName, point) {
   return null;
 }
 
+function metricNumeric(metricName, point) {
+  const payload = point && point.payload;
+  if (!payload || typeof payload !== 'object') return null;
+  if (metricName === 'complex_functions' && Number.isFinite(payload.above_threshold_functions)) {
+    return { value: payload.above_threshold_functions, unit: '', lowerIsBetter: true };
+  }
+  if (metricName === 'unused_candidates' && Number.isFinite(payload.candidate_count)) {
+    return { value: payload.candidate_count, unit: '', lowerIsBetter: true };
+  }
+  if (metricName === 'coverage' && Number.isFinite(payload.covered) && Number.isFinite(payload.eligible) && payload.eligible > 0) {
+    return { value: Number(((payload.covered / payload.eligible) * 100).toFixed(1)), unit: '%', min: 0, max: 100, lowerIsBetter: false };
+  }
+  if (metricName === 'ci_first_attempt') {
+    const summary = ciFirstAttemptSummary(payload);
+    if (summary.eligible > 0) {
+      return { value: Number(((summary.success / summary.eligible) * 100).toFixed(1)), unit: '%', min: 0, max: 100, lowerIsBetter: false };
+    }
+    return null;
+  }
+  if (metricName === 'confirmed_regressions' && payload.survey_complete === true && Array.isArray(payload.regressions)) {
+    return { value: payload.regressions.length, unit: '', lowerIsBetter: true };
+  }
+  return null;
+}
+
 function pointStatus(point) {
   if (!point) return { status: 'unknown', reason: 'no-retained-sample' };
   const current = point.current_status || point.status || 'unknown';
@@ -205,6 +231,34 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
     .slice(-MAX_HISTORY_POINTS)
     .map((point) => ({ at: compactTime(point.observed_at), status: point.current_status || point.status, value: metricDisplay(metric.id, point), revision: shortRevision(point.commit) }))
     .filter((point) => point.at);
+  let prevSeriesKey = null;
+  let segmentIndex = 0;
+  const series = points
+    .filter((point) => point && point.kind === 'snapshot' && !point.superseded && point.status === 'measured')
+    .sort((a, b) => String(a.observed_at || '').localeCompare(String(b.observed_at || ''))
+      || String(a.collected_at || '').localeCompare(String(b.collected_at || '')))
+    .slice(-MAX_SERIES_POINTS)
+    .map((point) => {
+      const num = metricNumeric(metric.id, point);
+      const at = compactTime(point.observed_at);
+      if (!num || !at) return null;
+      if (prevSeriesKey && point.series_key && point.series_key !== prevSeriesKey) {
+        segmentIndex += 1;
+      }
+      if (point.series_key) prevSeriesKey = point.series_key;
+      return {
+        at,
+        value: num.value,
+        unit: num.unit,
+        min: num.min ?? null,
+        max: num.max ?? null,
+        lowerIsBetter: num.lowerIsBetter,
+        display: metricDisplay(metric.id, point),
+        revision: shortRevision(point.commit),
+        segment: segmentIndex,
+      };
+    })
+    .filter(Boolean);
   const reasonCode = status.reason;
   return {
     slot: `${metric.id}:${scope}`,
@@ -233,6 +287,7 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
     sprint: sprint ? { label: String(sprint.label || 'Sprint marker').slice(0, 80), at: compactTime(sprint.at), value: metricDisplay(metric.id, sprint.point) } : null,
     sprintNote: sprint ? null : 'No sprint marker supplied.',
     history,
+    series,
     retentionMonths: 6,
     freshnessMs: Number.isFinite(slot.freshness_ms) ? slot.freshness_ms : null,
     asOf: nowIso,
@@ -477,6 +532,109 @@ function pair(label, value) {
   return `<div class="ch-pair"><dt>${esc(label)}</dt><dd>${value == null || value === '' ? '—' : esc(value)}</dd></div>`;
 }
 
+function metricAccentClass(metricId) {
+  if (metricId === 'coverage' || metricId === 'ci_first_attempt') return 'is-green';
+  if (metricId === 'confirmed_regressions') return 'is-red';
+  return 'is-amber';
+}
+
+function renderTrendChart(metric, slot) {
+  const pts = Array.isArray(slot.series) ? slot.series : [];
+  if (pts.length < 2) return '';
+
+  const W = 520;
+  const H = 148;
+  const padL = 44;
+  const padR = 14;
+  const padT = 14;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const unit = last.unit || '';
+  const values = pts.map((p) => p.value);
+  const dataMin = Math.min(...values);
+  const dataMax = Math.max(...values);
+
+  let yMin = last.min != null ? last.min : Math.max(0, Math.floor(dataMin * 0.9));
+  let yMax = last.max != null ? last.max : Math.ceil(dataMax * 1.1);
+  if (yMax <= yMin) {
+    yMin = Math.max(0, yMin - 1);
+    yMax = yMin + 2;
+  }
+
+  const times = pts.map((p) => Date.parse(p.at));
+  const tMin = Math.min(...times);
+  const tMax = Math.max(...times);
+  const tSpan = tMax - tMin;
+
+  const coords = pts.map((p, i) => {
+    const x = tSpan > 0
+      ? padL + ((times[i] - tMin) / tSpan) * plotW
+      : padL + (i / (pts.length - 1)) * plotW;
+    const y = padT + (1 - (p.value - yMin) / (yMax - yMin)) * plotH;
+    return { ...p, x, y };
+  });
+
+  // Split polyline segments whenever series compatibility segment changes
+  const segments = [];
+  let cur = [];
+  for (const c of coords) {
+    if (cur.length && cur[cur.length - 1].segment !== c.segment) {
+      segments.push(cur);
+      cur = [c];
+    } else {
+      cur.push(c);
+    }
+  }
+  if (cur.length) segments.push(cur);
+
+  const yMid = Number(((yMin + yMax) / 2).toFixed(unit === '%' ? 0 : 1));
+  const fmtTick = (v) => `${Number.isInteger(v) ? v : v.toFixed(1)}${unit}`;
+
+  const gridLines = [
+    { y: padT, label: fmtTick(yMax) },
+    { y: padT + plotH / 2, label: fmtTick(yMid) },
+    { y: padT + plotH, label: fmtTick(yMin) },
+  ].map((g) => `<line class="ch-grid-line" x1="${padL}" y1="${g.y.toFixed(1)}" x2="${W - padR}" y2="${g.y.toFixed(1)}"/>
+    <text class="ch-axis-label" x="${padL - 6}" y="${(g.y + 3.5).toFixed(1)}" text-anchor="end">${esc(g.label)}</text>`).join('');
+
+  const paths = segments.map((seg) => {
+    if (seg.length < 2) return '';
+    const lineD = seg.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const areaD = `${lineD} L${seg[seg.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${seg[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+    return `<path class="ch-chart-area" d="${areaD}"/><path class="ch-chart-line" d="${lineD}"/>`;
+  }).join('');
+
+  const dots = coords.map((p) => {
+    const dateStr = p.at.slice(0, 10);
+    const tip = `${dateStr} · ${p.value}${unit}${p.revision ? ` · ${p.revision}` : ''}${p.display ? ` (${p.display})` : ''}`;
+    return `<circle class="ch-chart-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2"><title>${esc(tip)}</title></circle>`;
+  }).join('');
+
+  const delta = Number((last.value - first.value).toFixed(1));
+  const deltaSign = delta > 0 ? '+' : '';
+  const deltaCls = delta === 0 ? 'is-flat'
+    : ((last.lowerIsBetter ? delta < 0 : delta > 0) ? 'is-ok' : 'is-warn');
+  const accent = metricAccentClass(metric.id);
+
+  return `<div class="ch-chart-box ${accent}">
+    <div class="ch-chart-head">
+      <span class="ch-chart-meta">${pts.length} MEASURED POINTS · ${esc(first.at.slice(0, 10))} → ${esc(last.at.slice(0, 10))}</span>
+      <span class="ch-chart-delta ${deltaCls}">Δ ${esc(`${deltaSign}${delta}${unit}`)}</span>
+    </div>
+    <svg class="ch-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(metric.label)} trend for ${esc(slot.moduleLabel)}: ${esc(`${first.value}${unit}`)} to ${esc(`${last.value}${unit}`)}">
+      ${gridLines}
+      ${paths}
+      ${dots}
+      <text class="ch-axis-label" x="${padL}" y="${H - 6}" text-anchor="start">${esc(first.at.slice(0, 10))}</text>
+      <text class="ch-axis-label" x="${W - padR}" y="${H - 6}" text-anchor="end">${esc(last.at.slice(0, 10))}</text>
+    </svg>
+  </div>`;
+}
+
 function objectiveCard(metric, view) {
   const cards = metric.slots.length ? metric.slots.map((slot) => {
     const evidence = slot.evidence.length
@@ -487,12 +645,14 @@ function objectiveCard(metric, view) {
       : esc(slot.baselineNote);
     const source = [slot.language, slot.platform, slot.metricVersion, slot.scopeVersion,
       slot.featureRefCount ? `${slot.featureRefCount} feature scope(s)` : null].filter(Boolean).join(' · ');
+    const trendChart = renderTrendChart(metric, slot);
     const history = slot.history.length > 1
       ? `<details class="ch-history"><summary>History (${slot.history.length} points, at most ${MAX_HISTORY_POINTS})</summary><ol>${slot.history.map((point) => `<li>${esc(point.at)} · ${esc(point.value || STATUS_LABELS[point.status] || 'Unknown')}${point.revision ? ` · ${esc(point.revision)}` : ''}</li>`).join('')}</ol></details>`
       : '<p class="ch-muted">One-point history has no trend.</p>';
     return `<article class="ch-objective-row" data-module="${esc(slot.module)}">
       <div class="ch-row-head"><div><h3>${esc(slot.moduleLabel)}</h3><p class="ch-source">${esc(source || 'Source scope details unavailable')}</p></div>${statusBadge(slot.status)}</div>
       <p class="ch-value">${slot.value == null ? '—' : esc(slot.value)}</p>
+      ${trendChart}
       ${slot.reason ? `<p class="ch-reason">${esc(slot.reason)}</p>` : ''}
       <dl class="ch-evidence">${pair('Observed', slot.observedAt)}${pair('Collected', slot.collectedAt)}${pair('Revision', slot.revision)}${pair('Tool', slot.tool || 'Unknown')}${pair('Config digest', slot.configVersion || 'Unknown')}${pair('Scope digest', slot.scopeDigest || 'Unknown')}</dl>
       ${evidence}
