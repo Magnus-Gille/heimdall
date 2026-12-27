@@ -24,7 +24,8 @@ CLI:
 Exit code: 0 ok/not_enrolled, 1 warn, 2 fail.
 --push POSTs one status panel to HEIMDALL_HUB_URL (the full /api/panels URL) with the
 Bearer token HEIMDALL_FLEET_TOKEN, as service --service (default brokkr) and panel
---panel (default ssh-host-certificate; use a distinct panel id per host).
+--panel (required with --push: one opaque panel id per host, since the latest push wins).
+Exit code 3: the push failed or was rejected (the result itself is still printed).
 """
 
 import argparse
@@ -38,6 +39,7 @@ from datetime import datetime, timezone
 WARN_DAYS = 45
 FAIL_DAYS = 14
 
+_EXIT = {"ok": 0, "not_enrolled": 0, "warn": 1, "fail": 2}
 _SEVERITY = {"ok": 0, "not_enrolled": 0, "warn": 1, "fail": 2}
 
 _VALID_RE = re.compile(r"^\s*Valid:\s*(.*)$", re.MULTILINE)
@@ -47,9 +49,9 @@ _FP_RE = re.compile(r"\bSHA256:[A-Za-z0-9+/=]+")
 def run_command(argv: list[str], timeout: int = 15) -> tuple[int, str]:
     """Run *argv* without a shell; return (returncode, stdout). Never raises."""
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
         return proc.returncode, proc.stdout
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return 127, ""
 
 
@@ -212,27 +214,34 @@ def main(argv: list[str] | None = None) -> int:
                         help="warn when sshd has no HostCertificate (host enrolled in the SSH host CA)")
     parser.add_argument("--push", action="store_true", help="POST a status panel to HEIMDALL_HUB_URL")
     parser.add_argument("--service", default="brokkr")
-    parser.add_argument("--panel", default="ssh-host-certificate")
+    parser.add_argument("--panel", default=None, help="panel id, required with --push; one per host")
     args = parser.parse_args(argv)
+    if args.push and not args.panel:
+        parser.error("--push requires --panel (one panel id per host)")
 
     result = check(expect_certificate=args.expect_certificate)
     print(json.dumps(result, sort_keys=True))
 
+    push_failed = False
     if args.push and result["state"] != "not_enrolled":
         url = os.environ.get("HEIMDALL_HUB_URL", "")
         token = os.environ.get("HEIMDALL_FLEET_TOKEN", "")
         if not url or not token:
             print("push skipped: HEIMDALL_HUB_URL and HEIMDALL_FLEET_TOKEN are required", file=sys.stderr)
+            push_failed = True
         else:
             try:
                 status = push(to_panel(result, args.service, args.panel), url, token)
             except Exception:  # noqa: BLE001
                 print("push failed", file=sys.stderr)
+                push_failed = True
             else:
                 if not 200 <= status < 300:
                     print(f"push rejected: {status}", file=sys.stderr)
+                    push_failed = True
 
-    return {"ok": 0, "not_enrolled": 0, "warn": 1, "fail": 2}[result["state"]]
+    code = _EXIT[result["state"]]
+    return code if code else (3 if push_failed else 0)
 
 
 if __name__ == "__main__":

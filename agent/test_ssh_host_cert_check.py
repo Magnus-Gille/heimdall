@@ -94,3 +94,68 @@ def test_panel_mapping():
     assert p["kind"] == "status" and p["state"] == "warn"
     assert chk.to_panel(chk.check(run=make_run(at(300)), now=NOW), "brokkr", "x")["state"] == "pass"
     assert chk.to_panel(chk.check(run=make_run(at(3)), now=NOW), "brokkr", "x")["state"] == "fail"
+
+
+def test_multiple_certificates_worst_wins_and_min_days():
+    sshd = "hostkey /etc/ssh/k1\nhostkey /etc/ssh/k2\nhostcertificate /a-cert.pub\nhostcertificate /b-cert.pub\n"
+    base = make_run(at(200), sshd=sshd)
+
+    def run(argv, timeout=15):
+        if argv[:2] == ["ssh-keygen", "-L"] and argv[3].startswith("/b"):
+            return make_run(at(30), sshd=sshd)(argv, timeout)
+        return base(argv, timeout)
+
+    r = chk.check(run=run, now=NOW)
+    assert (r["state"], r["code"], r["days_remaining"], r["certificate_count"]) == ("warn", "expires_soon", 30, 2)
+
+
+def test_before_after_forms_and_not_yet_valid():
+    v = chk.parse_validity("   Valid: after 2026-12-01T00:00:00\n")
+    assert v[0] is not None and v[1] is None
+    v = chk.parse_validity("   Valid: before 2027-12-01T00:00:00\n")
+    assert v[0] is None and v[1] is not None
+    r = chk.check(run=make_run(at(200), valid_from=at(5)), now=NOW)
+    assert (r["state"], r["code"]) == ("warn", "not_yet_valid")
+
+
+def test_unreadable_certificate_and_unparseable_validity():
+    def bad(argv, timeout=15):
+        if argv[:2] == ["ssh-keygen", "-L"]:
+            return 1, ""
+        return make_run(at(200))(argv, timeout)
+    assert chk.check(run=bad, now=NOW)["code"] == "certificate_unreadable"
+
+    def junk(argv, timeout=15):
+        if argv[:2] == ["ssh-keygen", "-L"]:
+            return 0, "Valid: soon\n"
+        return make_run(at(200))(argv, timeout)
+    assert chk.check(run=junk, now=NOW)["code"] == "validity_unparseable"
+
+
+def test_missing_host_key_pub_is_mismatch():
+    def run(argv, timeout=15):
+        if argv[:2] == ["ssh-keygen", "-l"] and argv[3].endswith("k1.pub"):
+            return 1, ""
+        return make_run(at(200))(argv, timeout)
+    assert chk.check(run=run, now=NOW)["code"] == "key_mismatch"
+
+
+def test_main_exit_codes_and_push(monkeypatch, capsys):
+    monkeypatch.setattr(chk, "check", lambda **kw: {"state": "ok", "code": "ok", "days_remaining": 99, "key_match": True, "certificate_count": 1})
+    assert chk.main([]) == 0
+    monkeypatch.setattr(chk, "check", lambda **kw: {"state": "not_enrolled", "code": "no_certificate", "days_remaining": None, "key_match": None, "certificate_count": 0})
+    called = []
+    monkeypatch.setattr(chk, "push", lambda *a: called.append(a) or 200)
+    monkeypatch.setenv("HEIMDALL_HUB_URL", "http://192.0.2.1/api/panels")
+    monkeypatch.setenv("HEIMDALL_FLEET_TOKEN", "t")
+    assert chk.main(["--push", "--panel", "h1"]) == 0 and not called
+    monkeypatch.setattr(chk, "check", lambda **kw: {"state": "warn", "code": "expires_soon", "days_remaining": 30, "key_match": True, "certificate_count": 1})
+    assert chk.main(["--push", "--panel", "h1"]) == 1 and called
+    monkeypatch.setattr(chk, "check", lambda **kw: {"state": "ok", "code": "ok", "days_remaining": 99, "key_match": True, "certificate_count": 1})
+    monkeypatch.setattr(chk, "push", lambda *a: 403)
+    assert chk.main(["--push", "--panel", "h1"]) == 3
+    monkeypatch.delenv("HEIMDALL_FLEET_TOKEN")
+    assert chk.main(["--push", "--panel", "h1"]) == 3
+    import pytest
+    with pytest.raises(SystemExit):
+        chk.main(["--push"])

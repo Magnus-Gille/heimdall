@@ -167,12 +167,15 @@ Brokkr's SSH host CA (`runbooks/ssh-host-ca.md`). It reads the certificates name
 ```bash
 sudo python3 agent/ssh_host_cert_check.py --expect-certificate        # prints one JSON line
 sudo HEIMDALL_HUB_URL=https://heimdall.example/api/panels HEIMDALL_FLEET_TOKEN=... \
-  python3 agent/ssh_host_cert_check.py --expect-certificate --push --panel ssh-host-certificate-host1
+  python3 agent/ssh_host_cert_check.py --expect-certificate --push --panel <opaque-id-for-this-host>
 ```
 
 `sshd -T` needs root. Output is content-blind (state, short code, integer days, booleans,
 count; no names, principals, serials, fingerprints or paths). `--push` posts one `status`
-panel (service `brokkr` by default, a distinct `--panel` id per host); `not_enrolled`
-hosts push nothing. Exit code: 0 ok/not enrolled, 1 warn, 2 fail. Tailscale SSH hosts
+panel (service `brokkr` by default) and requires `--panel`: one opaque id per host, because the
+latest push wins and two hosts on one id would mask each other. `not_enrolled` hosts push
+nothing, so run every enrolled host with `--expect-certificate` (a missing `sshd`, wrong PATH
+or non-root run then warns instead of passing silently) and note that a stale panel is not
+refreshed. Exit code: 0 ok/not enrolled, 1 warn, 2 fail, 3 push failed. Tailscale SSH hosts
 are out of scope. Scheduling it (for example a daily timer) is a host change and is not
 done by this repository.
