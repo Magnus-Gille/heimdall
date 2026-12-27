@@ -22,8 +22,9 @@ const METRICS = Object.freeze([
 const REPO_LABELS = Object.freeze({
   sagascript: 'SagaScript',
   'gille-inference': 'Gille inference',
+  'munin-memory': 'Munin memory',
 });
-const REPO_KEYS = Object.freeze({ sagascript: 'SAGA', 'gille-inference': 'INFER' });
+const REPO_KEYS = Object.freeze({ sagascript: 'SAGA', 'gille-inference': 'INFER', 'munin-memory': 'MUNIN' });
 const STATUS_LABELS = Object.freeze({
   measured: 'Measured',
   unknown: 'Unknown',
