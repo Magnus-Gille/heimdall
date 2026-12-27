@@ -24,7 +24,10 @@
 ## 1. Code Health (Objective CI Metrics)
 
 Heimdall pulls objective snapshots read-only from GitHub Actions artifacts produced by
-`.github/workflows/code-health.yml` on `main`. It never runs tools inside your repo.
+`.github/workflows/code-health.yml` on the repository's default branch. It never runs tools inside
+your repo. The artifact must be named exactly `code-health-v1`, and the collector only reads runs
+whose event is `schedule` or `workflow_dispatch`; runs triggered by `push` or `pull_request` are
+ignored, so a push-only workflow is never collected.
 
 ### 1.1 Registering a new repository
 Heimdall fails closed: only repositories hash-pinned in its registry are collected.
@@ -34,7 +37,8 @@ Heimdall fails closed: only repositories hash-pinned in its registry are collect
    - Commit a slot registry (e.g. `slots.json`, see `src/code-health/registries/gille-inference/slots.json` as reference) declaring `slot_ref`, `metric`, `language`, `platform`, `freshness_hours`/`freshness_days`, and `scope_version`.
 2. **In Heimdall:**
    - Copy the slot registry under `src/code-health/registries/<repo>/`.
-   - Register the repo in `src/code-health/registry.js` (`REPOSITORIES` + `loadExpectedSlots()`).
+   - Register the repo in `src/code-health/registry.js` (`REPOSITORIES` + `loadExpectedSlots()`). Heimdall assumes the default branch is `main`; if yours is not, set `branch` in the `REPOSITORIES` entry (tokenatlas uses `master`).
+   - Add the repository's `source.run_ref` rule in `src/code-health/artifact.js` (see Section 1.6).
    - If the producer emits auxiliary files in the ZIP, allowlist them in `PRODUCER_AUXILIARY_FILES` in `src/code-health/artifact.js`.
    - Update `src/code-health/registries/provenance.json` (`revision`, `source_git_blob`, `sha256`) and update `REGISTRY_PROVENANCE_SHA256` in `src/code-health/registry.js`.
    - Deploy Heimdall via Grimnir before expecting new artifacts to be admitted.
@@ -113,10 +117,22 @@ Every `ref:...` appearing inside a snapshot (other than top-level `snapshot_id`)
   "version": "1.0",
   "refs": {
     "ref:slot-complex-functions": { "kind": "artifact-file", "path": "evidence/complexity.json" },
-    "ref:github-run-123456-attempt-1": { "kind": "external-ref", "description": "GitHub Actions run 123456 attempt 1" }
+    "ref:github-run-123456-attempt-1": { "kind": "github-run", "run_id": 123456, "attempt": 1 }
   }
 }
 ```
+
+Accepted evidence kinds are exactly `artifact-file` (`path` inside the ZIP), `source` and
+`github-run` (`run_id` a safe-integer **number**, not a string, and `attempt` an integer >= 1).
+Any other kind, such as `external-ref`, is rejected.
+
+**`source.run_ref` is bound per repository.** The collector computes the run ref it expects from
+the authenticated workflow run, and a snapshot whose `source.run_ref` differs is rejected with
+"snapshot source run is not bound to authenticated workflow run". The rule lives in
+`src/code-health/artifact.js`: sagascript uses `ref:github-run-<runId>-attempt-<n>`, gille-inference and
+tokenatlas use `ref:collection-gha-<runId>-attempt-<n>-<suffix>` (tokenatlas: suffix `complexity`, for
+`complex_functions` only). **A new repository needs a code branch there**, in the same Heimdall PR
+as its registry entry; copying the skeleton below is not enough.
 
 #### Minimal `snapshots/objective.json` skeleton
 Validate locally against `src/code-health/contract/docs/code-health-objective-v1.schema.json`
@@ -173,8 +189,8 @@ and `src/code-health/contract/scripts/lib/code-health-objective.mjs` before uplo
 ```yaml
 name: Code Health
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'   # daily; choose freshness_days/hours in slots.json to cover gaps
   workflow_dispatch:
 
 permissions:
@@ -194,7 +210,7 @@ jobs:
         run: node scripts/generate-code-health.mjs --out dist/code-health
       - uses: actions/upload-artifact@v4
         with:
-          name: code-health-objective
+          name: code-health-v1
           path: dist/code-health
           retention-days: 30
 ```
