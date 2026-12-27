@@ -61,7 +61,9 @@ describe('panel_freshness config', () => {
     assert.throws(() => validatePanelFreshness({ 'a/b': { expected_interval_hours: 1, warning_after_intervals: 2, critical_after_intervals: 2 } }), /exceed/);
     assert.throws(() => validatePanelFreshness({ 'a/b': { expected_interval_hours: 0, warning_after_intervals: 1, critical_after_intervals: 2 } }), /positive/);
   });
-  it('the committed config loads (empty until cadences are declared)', () => {
-    assert.deepEqual({ ...loadPanelFreshness() }, {});
+  it('the committed config loads and declares the backup panels with a known cadence', () => {
+    const defs = loadPanelFreshness();
+    assert.deepEqual(Object.keys(defs).sort(), ['mimir/offsite', 'munin/nas-backup', 'munin/offsite']);
+    for (const def of Object.values(defs)) assert.equal(def.expectedIntervalHours, 24);
   });
 });
