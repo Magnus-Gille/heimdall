@@ -323,10 +323,11 @@ function getHardwareTelemetry(db, opts = {}) {
   const resolution = window.fromMs <= sevenDaysAgoMs + 60 * 1000 ? 'hourly' : 'raw';
   const allMachines = buildMachines(db, now, thresholds, { baselineVersion })
     .filter((m) => isActiveMachine(m) || !m.aliasOf);
+  const activeMachines = allMachines.filter(isActiveMachine);
 
   const selected = host && host !== 'all'
     ? allMachines.filter((m) => m.hostname === host)
-    : allMachines;
+    : activeMachines;
 
   const hosts = selected.map((m) => {
     const timestamps = getHostSampleTimestamps(db, m.hostname, window.fromIso, window.toIso, aliases, { resolution });
@@ -379,7 +380,7 @@ function getHardwareTelemetry(db, opts = {}) {
       toIso: window.toIso,
       zoomed: window.zoomed,
     },
-    availableHosts: allMachines.map((m) => ({
+    availableHosts: activeMachines.map((m) => ({
       hostname: m.hostname,
       label: m.label || m.hostname,
       state: m.state,

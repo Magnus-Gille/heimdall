@@ -65,4 +65,15 @@ describe('roundScopes', () => {
     const html = roundScopes(view({ coverage: [slot('repository', [point('2026-12-10T00:00:00.000Z', 71, { revision: '"><img src=x>' })], { value: '<script>1</script>' })] }));
     assert.doesNotMatch(html, /<img|<script/);
   });
+
+  it('terminates safely on Number.MAX_SAFE_INTEGER series values', () => {
+    const html = roundScopes(view({
+      complex_functions: [slot('repository', [
+        point('2026-11-10T00:00:00.000Z', Number.MAX_SAFE_INTEGER),
+        point('2026-12-10T00:00:00.000Z', Number.MAX_SAFE_INTEGER),
+      ])],
+    }));
+    assert.match(html, /class="rs-l"/);
+    assert.doesNotMatch(html, /NaN|Infinity/);
+  });
 });

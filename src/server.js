@@ -917,7 +917,9 @@ app.get('/code-health', async (request, reply) => {
 app.get('/api/code-health', async (request, reply) => {
   const result = await loadCodeHealthView(request.query || {});
   if (result.error) return reply.code(result.statusCode).send({ error: result.error });
-  reply.header('Cache-Control', 'private, no-store').send(result.view);
+  const publicView = { ...result.view };
+  delete publicView.objectiveAllAreas;
+  reply.header('Cache-Control', 'private, no-store').send(publicView);
 });
 
 // ── M5 — "What We've Learned" page cards ───────────────────────────────────────────────────

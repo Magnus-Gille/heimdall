@@ -106,6 +106,21 @@ function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, al
   const m5 = snapshots.find((x) => x.service === 'm5-gateway');
   const m5State = m5 ? serviceView(m5).state : null;
 
+  // Without rows or with any unrecognized severity, treat as critical (fault).
+  const alertRank = (a) => {
+    const sev = String((a && a.severity) || '').trim().toLowerCase();
+    if (sev === 'info') return 2;
+    if (sev === 'warn' || sev === 'warning') return 1;
+    return 0; // critical, error, missing, or unknown → fault
+  };
+  const activeAlertList = Array.isArray(alerts) ? alerts.filter(Boolean) : [];
+  const hasCriticalAlert = activeAlertList.some((a) => alertRank(a) === 0);
+  const alertSeverity = count === 0 ? 'ok' : (activeAlertList.length && !hasCriticalAlert ? 'warn' : 'crit');
+  // Show the title of the most severe active alert (prefer unacknowledged over acknowledged).
+  const topAlert = activeAlertList.slice().sort((a, b) =>
+    (alertRank(a) - alertRank(b)) || ((a.acknowledged ? 1 : 0) - (b.acknowledged ? 1 : 0)))[0] || null;
+  const alertTitle = topAlert ? String(topAlert.title || '') : '';
+
   return {
     // Names behind each count, so a lamp can say what is wrong and not only how many.
     names: {
@@ -117,9 +132,8 @@ function buildOverviewStatus({ machines = [], snapshots = [], alertCount = 0, al
       behind: [...behindServices].sort(),
     },
     m5State,
-    // Without rows the severity is unknown, and an unknown alert counts as critical.
-    alertSeverity: count === 0 ? 'ok' : (Array.isArray(alerts) && alerts.length && !alerts.some((a) => /^(error|crit)/i.test((a && a.severity) || '')) ? 'warn' : 'crit'),
-    alertTitle: Array.isArray(alerts) && alerts[0] ? String(alerts[0].title || '') : '',
+    alertSeverity,
+    alertTitle,
     overallState: overallStatus ? overallStatus.state : null,
     overallReason: overallStatus && Array.isArray(overallStatus.reasons) && overallStatus.reasons[0] ? String(overallStatus.reasons[0]) : '',
     fleetOnline, fleetOffline, fleetStale, fleetDrift, fleetTotal,
