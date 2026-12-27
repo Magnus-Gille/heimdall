@@ -92,3 +92,43 @@ describe('NAS state machine', () => {
     db.close();
   });
 });
+
+describe('syncNasAlert (HEIM-117)', () => {
+  const { syncNasAlert, NAS_ALERT_TITLE } = require('../src/nas-state');
+  const { getActiveAlerts, getPendingCriticalAlertNotifications } = require('../src/db');
+
+  it('raises a dedicated critical alert when the NAS is unreachable', () => {
+    const db = tmpDb();
+    syncNasAlert(db, STATES.UNREACHABLE, 'ping failed');
+    const alerts = getActiveAlerts(db).filter((a) => a.title === NAS_ALERT_TITLE);
+    assert.strictEqual(alerts.length, 1);
+    assert.strictEqual(alerts[0].severity, 'critical');
+    assert.strictEqual(alerts[0].host, 'nas');
+    assert.strictEqual(getPendingCriticalAlertNotifications(db, new Date().toISOString()).length, 1);
+    db.close();
+  });
+
+  it('raises it for ssh_broken and keeps one row across repeated cycles', () => {
+    const db = tmpDb();
+    syncNasAlert(db, STATES.SSH_BROKEN, 'timeout');
+    syncNasAlert(db, STATES.UNREACHABLE, 'ping failed');
+    assert.strictEqual(getActiveAlerts(db).filter((a) => a.title === NAS_ALERT_TITLE).length, 1);
+    db.close();
+  });
+
+  it('resolves the alert when the NAS is healthy again', () => {
+    const db = tmpDb();
+    syncNasAlert(db, STATES.UNREACHABLE, 'ping failed');
+    syncNasAlert(db, STATES.HEALTHY);
+    assert.strictEqual(getActiveAlerts(db).filter((a) => a.title === NAS_ALERT_TITLE).length, 0);
+    db.close();
+  });
+
+  it('leaves the alert alone while degraded (host answers, probes partly fail)', () => {
+    const db = tmpDb();
+    syncNasAlert(db, STATES.UNREACHABLE, 'ping failed');
+    syncNasAlert(db, STATES.DEGRADED, 'x');
+    assert.strictEqual(getActiveAlerts(db).filter((a) => a.title === NAS_ALERT_TITLE).length, 0);
+    db.close();
+  });
+});

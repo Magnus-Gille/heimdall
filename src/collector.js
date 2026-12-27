@@ -5,7 +5,7 @@ const os = require('os');
 const { openDatabase, insertMetrics, getLastCollectionTime, saveProcessSnapshot } = require('./db');
 const { execSync } = require('child_process');
 const { collectLocalMetrics, parseSSHOutput, collectRemoteViaSSH, ping, checkInternetConnectivity, collectNetworkQuality, computeCpuBusyPct, CPU_TICK_FIELDS } = require('./metrics');
-const { STATES, recordState, getState } = require('./nas-state');
+const { STATES, recordState, getState, syncNasAlert } = require('./nas-state');
 const { readHuginTasks, detectTaskChanges, readHuginHeartbeat, getTimeoutCalibration } = require('./hugin');
 const { collectServiceDrift } = require('./drift');
 const { refreshTimerSnapshots } = require('./timer-snapshots');
@@ -257,6 +257,7 @@ async function run() {
       recordProbe('nas', { status: 'failure', observedAt: Date.now() });
       collectorLastError = 'nas: ping failed';
       recordState(db, STATES.UNREACHABLE);
+      syncNasAlert(db, STATES.UNREACHABLE);
       logEvent(db, 'nas', 'system', 'critical', 'NAS host unreachable (ping failed)', null, 'collector');
       console.log('  NAS: unreachable (ping failed)');
     } else {
@@ -311,14 +312,17 @@ async function run() {
               `Previous state: ${prevState.state}`, 'collector');
           }
           recordState(db, STATES.HEALTHY);
+          syncNasAlert(db, STATES.HEALTHY);
           console.log(`  NAS: ${rows.length} metrics collected (healthy)`);
         } else if (total === 0 || failures >= total) {
           recordState(db, STATES.DEGRADED, 'All probes failed');
+          syncNasAlert(db, STATES.DEGRADED);
           logEvent(db, 'nas', 'system', 'error',
             'NAS SSH succeeded but all probes failed', null, 'collector');
           console.log('  NAS: degraded (all probes failed)');
         } else {
           recordState(db, STATES.DEGRADED, `${failures} probes failed`);
+          syncNasAlert(db, STATES.DEGRADED);
           logEvent(db, 'nas', 'system', 'warning',
             `NAS degraded: ${failures} probes failed`, null, 'collector');
           console.log(`  NAS: degraded (${failures} probes failed)`);
@@ -394,6 +398,7 @@ async function run() {
         recordProbe('nas', { status: 'failure', observedAt: Date.now() });
         collectorLastError = `nas: ${sshErr.message}`;
         recordState(db, STATES.SSH_BROKEN, sshErr.message);
+        syncNasAlert(db, STATES.SSH_BROKEN, sshErr.message);
         logEvent(db, 'nas', 'system', 'error',
           'NAS reachable but SSH collection failed', sshErr.message, 'collector');
         console.log('  NAS: SSH broken -', sshErr.message);
