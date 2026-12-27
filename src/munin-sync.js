@@ -62,6 +62,8 @@ function computeFingerprint(alertMap) {
 /**
  * Sync current alert state to Munin.
  * Only writes when alert state changes (new alert fires or existing alert resolves).
+ * Writes only the current `active` state entry; per-alert fired/resolved history is not
+ * logged to Munin (HEIM-114, MUNIN-486: no reader found).
  * Persists sync state to disk so it survives process restarts.
  * @param {object} db - better-sqlite3 database instance
  */
@@ -90,35 +92,6 @@ async function syncAlertsToMunin(db) {
     return;
   }
 
-  let logged = 0;
-
-  // Detect newly fired alerts (in current but not in previous, or severity changed)
-  for (const [key, info] of currentState) {
-    const prev = prevState.titles.get(key);
-    if (!prev || prev.severity !== info.severity) {
-      const msg = `ALERT FIRED [${info.severity}] ${info.title} on ${info.host} — ${info.detail || 'no detail'}`;
-      await muninRpc('memory_log', {
-        namespace: NAMESPACE,
-        content: msg,
-        tags: ['alert', info.severity, 'fired', info.host, info.category],
-      });
-      logged++;
-    }
-  }
-
-  // Detect resolved alerts (in previous but not in current)
-  for (const [key, info] of prevState.titles) {
-    if (!currentState.has(key)) {
-      const msg = `ALERT RESOLVED [${info.severity}] ${info.title} on ${info.host}`;
-      await muninRpc('memory_log', {
-        namespace: NAMESPACE,
-        content: msg,
-        tags: ['alert', info.severity, 'resolved', info.host, info.category],
-      });
-      logged++;
-    }
-  }
-
   // Write active alerts summary (structured for LLM consumption)
   const lines = [];
   if (currentState.size === 0) {
@@ -131,12 +104,19 @@ async function syncAlertsToMunin(db) {
       if (info.detail) lines.push(`  detail: ${info.detail}`);
     }
   }
-  await muninRpc('memory_write', {
+  const written = await muninRpc('memory_write', {
     namespace: NAMESPACE,
     key: 'active',
     content: lines.join('\n'),
     tags: ['alert', 'infrastructure', 'status'],
   });
+
+  // A failed write returns null: keep the old fingerprint so the next cycle retries.
+  // `active` is now the only Munin record of alert state.
+  if (written === null) {
+    console.warn('  Munin sync: active alerts write failed, will retry next cycle');
+    return;
+  }
 
   // Persist state for next cycle (keyed by host:title)
   const stateToSave = new Map();
@@ -145,11 +125,7 @@ async function syncAlertsToMunin(db) {
   }
   saveSyncState(stateToSave, currentFingerprint);
 
-  if (logged > 0) {
-    console.log(`  Munin sync: ${logged} alert state change(s) logged`);
-  } else {
-    console.log('  Munin sync: active alerts summary updated');
-  }
+  console.log('  Munin sync: active alerts summary updated');
 }
 
 module.exports = { syncAlertsToMunin };
