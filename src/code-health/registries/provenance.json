@@ -15,6 +15,14 @@
       "local_path": "registries/sagascript/code-health-producer-v1.json",
       "source_git_blob": "29cf957146349a80982e5e0ae6c48adcf0892478",
       "sha256": "282b1b270291b8ae5bb6e5844d9e78d4a294c9192ae802596cfeb2eb92a1ad79"
+    },
+    {
+      "repository": "Magnus-Gille/munin-memory",
+      "revision": "fccc3685c4646a0f2c06a2a1337829825946df80",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/munin-memory/slots.json",
+      "source_git_blob": "6d815a4b945f316ec105c7b0d880609b461e17ab",
+      "sha256": "c9b67c7f7b5077d83f3768258cc6619d8cc76cb116542ca7a196d5a31a23b3c8"
     }
   ]
 }

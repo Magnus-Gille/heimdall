@@ -8,10 +8,11 @@ const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
 const REGISTRY_ROOT = path.join(ROOT, 'registries');
 const CONTRACT_PROVENANCE_SHA256 = '0175eda1b69f9392978d7263fc0c4b5dc3d2482baf0c5fab4edbee060dfa931a';
-const REGISTRY_PROVENANCE_SHA256 = '76edb63777ede9da511ed3842d871e2a3cdaf648a34694f246eea40a1167d816';
+const REGISTRY_PROVENANCE_SHA256 = '9eb5661bd41fc3383d19c294ea517f542da903c85837a8eb8f95ac4e74946145';
 const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'gille-inference', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'sagascript', workflowPath: '.github/workflows/code-health.yml' }),
+  Object.freeze({ owner: 'Magnus-Gille', name: 'munin-memory', workflowPath: '.github/workflows/code-health.yml' }),
 ]);
 
 function sha256(bytes) {
@@ -46,6 +47,26 @@ function assertUniqueSlots(slots, repository) {
   if (!slots.length) throw new Error(`empty expected slot registry in ${repository.owner}/${repository.name}`);
 }
 
+// Registries with one unscoped slot per metric (`<repo>/slots.json`).
+function loadFlatSlots(repository) {
+  const registry = readJson(path.join(REGISTRY_ROOT, repository.name, 'slots.json'));
+  if (registry.repository?.owner !== repository.owner || registry.repository?.name !== repository.name || registry.contract_version !== '1.0') {
+    throw new Error(`${repository.name} slot registry identity is invalid`);
+  }
+  const slots = registry.slots.map((slot) => ({
+    slot_ref: slot.slot_ref,
+    metric: slot.metric,
+    language: slot.language,
+    platform: slot.platform,
+    feature_refs: [],
+    scope_version: slot.scope_version,
+    metric_version: null,
+    freshness_ms: slot.freshness_hours != null ? slot.freshness_hours * 60 * 60 * 1000 : slot.freshness_days * 24 * 60 * 60 * 1000,
+  }));
+  assertUniqueSlots(slots, repository);
+  return slots;
+}
+
 function loadExpectedSlots() {
   const contractManifest = readJson(path.join(CONTRACT_ROOT, 'provenance.json'));
   verifyFiles(CONTRACT_ROOT, contractManifest.files, CONTRACT_PROVENANCE_SHA256);
@@ -63,21 +84,8 @@ function loadExpectedSlots() {
   }
   if (sourceFiles.length !== REPOSITORIES.length) throw new Error('producer registry source inventory is incomplete');
 
-  const gille = readJson(path.join(REGISTRY_ROOT, 'gille-inference/slots.json'));
-  if (gille.repository?.owner !== 'Magnus-Gille' || gille.repository?.name !== 'gille-inference' || gille.contract_version !== '1.0') {
-    throw new Error('gille-inference slot registry identity is invalid');
-  }
-  const gilleSlots = gille.slots.map((slot) => ({
-    slot_ref: slot.slot_ref,
-    metric: slot.metric,
-    language: slot.language,
-    platform: slot.platform,
-    feature_refs: [],
-    scope_version: slot.scope_version,
-    metric_version: null,
-    freshness_ms: slot.freshness_hours != null ? slot.freshness_hours * 60 * 60 * 1000 : slot.freshness_days * 24 * 60 * 60 * 1000,
-  }));
-  assertUniqueSlots(gilleSlots, REPOSITORIES[0]);
+  const gilleSlots = loadFlatSlots(REPOSITORIES[0]);
+  const muninSlots = loadFlatSlots(REPOSITORIES[2]);
 
   const saga = readJson(path.join(REGISTRY_ROOT, 'sagascript/code-health-producer-v1.json'));
   if (saga.repository?.owner !== 'Magnus-Gille' || saga.repository?.name !== 'sagascript' || saga.contract_version !== '1.0'
@@ -106,6 +114,7 @@ function loadExpectedSlots() {
   const byRepository = new Map([
     ['gille-inference', { source: REPOSITORIES[0], slots: gilleSlots }],
     ['sagascript', { source: REPOSITORIES[1], slots: sagaSlots }],
+    ['munin-memory', { source: REPOSITORIES[2], slots: muninSlots }],
   ]);
   for (const value of byRepository.values()) {
     value.slots = value.slots.map((slot) => Object.freeze({ ...slot, feature_refs: Object.freeze([...(slot.feature_refs ?? [])]) }));
