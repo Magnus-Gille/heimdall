@@ -58,7 +58,31 @@ function recordState(db, state, detail) {
   }
 }
 
+const NAS_ALERT_TITLE = 'NAS unreachable';
+const NAS_ALERT_DEDUP_KEY = 'heimdall:nas-unreachable';
+
+/**
+ * Keep a dedicated, re-asserted alert in step with the NAS liveness state.
+ * Without it a dead NAS is only an event plus the shared collector-watchdog
+ * alert, and backup-staleness alerts (evaluated only while the NAS answers)
+ * are reaped as "no data" after 6 h (HEIM-117).
+ */
+function syncNasAlert(db, state, detail) {
+  const { createAlert } = require('./alerts');
+  const { resolveAlertByDedupKey } = require('./db');
+  if (state === STATES.UNREACHABLE || state === STATES.SSH_BROKEN) {
+    const why = state === STATES.UNREACHABLE ? 'ping failed' : `SSH collection failed${detail ? `: ${detail}` : ''}`;
+    createAlert(db, 'nas', 'system', 'critical', NAS_ALERT_TITLE,
+      `NAS has not reported (${why}). Backups to the NAS are not being verified while it is down.`,
+      { dedup_key: NAS_ALERT_DEDUP_KEY, source: 'collector' });
+  } else if (state === STATES.HEALTHY || state === STATES.DEGRADED) {
+    resolveAlertByDedupKey(db, NAS_ALERT_DEDUP_KEY);
+  }
+}
+
 module.exports = {
+  NAS_ALERT_TITLE,
+  syncNasAlert,
   STATES,
   getState,
   getStaleLevel,
