@@ -34,6 +34,16 @@
     return res.json();
   }
 
+  function readSeed(id) {
+    const el = $(id);
+    if (!el) return null;
+    try {
+      const raw = el.content ? el.content.textContent : el.textContent;
+      el.remove();
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  }
+
   /* ---------- geometry ----------------------------------------------------- */
   const pol = (r, u, c = 500) => `${(c + r * Math.sin(u * TAU)).toFixed(1)} ${(c - r * Math.cos(u * TAU)).toFixed(1)}`;
   function arc(r, a, b, c = 500) {                       // u is in turns, 0 at the top, clockwise
@@ -103,20 +113,24 @@
     const segsOf = (h) => h?.availability?.segments || [];
     const clip = (h) => { const [a, b] = win(); return segsOf(h).filter((x) => x.to > a && x.from < b).map((x) => ({ state: st(x.state), from: Math.max(a, x.from), to: Math.min(b, x.to) })); };
 
+    function applyData(data) {
+      s.data = data;
+      // by name, not by server order: that order follows host state and would re-deal the colours
+      (data.availableHosts || []).map((h) => h.hostname).sort().forEach(colour);
+      draw();
+      if (bus.tty) bus.tty.redraw();
+    }
+
     async function load() {
       if (s.ctrl) s.ctrl.abort();
       const ctrl = new AbortController(), seq = ++s.seq;
       s.ctrl = ctrl;
-      const q = new URLSearchParams({ host: s.host, range: s.range, points: '480' });
+      const q = new URLSearchParams({ host: s.host, range: s.range, points: '240' });
       if (s.from != null) { q.set('from', String(Math.round(s.from))); q.set('to', String(Math.round(s.to))); }
       try {
         const data = await getJson(`/api/telemetry/history?${q}`, { signal: ctrl.signal });
         if (seq !== s.seq) return;
-        s.data = data;
-        // by name, not by server order: that order follows host state and would re-deal the colours
-        (data.availableHosts || []).map((h) => h.hostname).sort().forEach(colour);
-        draw();
-        if (bus.tty) bus.tty.redraw();
+        applyData(data);
       } catch (err) {
         if (err.name === 'AbortError' || seq !== s.seq) return;
         $('hw-core').innerHTML = `<small>telemetry</small><b class="is-crit">—</b><em>${esc(err.message)}</em>`;
@@ -171,7 +185,7 @@
       c.hidden = s.cur == null; c.style.left = `${(s.cur || 0) * 100}%`;
       const p = s.drag ? Math.min(...s.drag) : 0, q = s.drag ? Math.max(...s.drag) : 0;
       l.hidden = q - p <= 0.004; l.style.left = `${p * 100}%`; l.style.width = `${(q - p) * 100}%`; l.firstElementChild.textContent = dur((b - a) * (q - p));
-      $('hw-foot').textContent = s.cur == null ? 'drag or scroll to zoom, R resets' : `${stamp(a + (b - a) * s.cur)}  ${channels().map((ch) => { const t = a + (b - a) * s.cur, g = segsOf(ch.h).find((x) => t >= x.from && t < x.to && x.state !== 'online'); return `${ch.l} ${g ? WORD[st(g.state)] : f1(nearest(ch.h?.series?.[ch.m], t))}`; }).join('  ')}`;
+      $('hw-foot').textContent = s.cur == null ? 'drag or pinch to zoom · dbl-click / R resets' : `${stamp(a + (b - a) * s.cur)}  ${channels().map((ch) => { const t = a + (b - a) * s.cur, g = segsOf(ch.h).find((x) => t >= x.from && t < x.to && x.state !== 'online'); return `${ch.l} ${g ? WORD[st(g.state)] : f1(nearest(ch.h?.series?.[ch.m], t))}`; }).join('  ')}`;
     }
 
     function drawTube() {
@@ -239,12 +253,29 @@
     const api = {
       state: s, win, segsOf,
       host(h) { s.host = h; s.metric = single() ? 'stack' : (s.metric === 'stack' ? 'temp_cpu_c' : s.metric); s.cur = null; load(); },
-      metric(m) { s.metric = m; if (m === 'stack' && !single()) s.host = s.data?.availableHosts?.[0]?.hostname || 'all'; if (s.metric === 'stack' && !single()) s.metric = 'temp_cpu_c'; load(); },
+      metric(m) {
+        const prevHost = s.host;
+        s.metric = m;
+        if (m === 'stack' && !single()) s.host = s.data?.availableHosts?.[0]?.hostname || 'all';
+        if (s.metric === 'stack' && !single()) s.metric = 'temp_cpu_c';
+        if (s.data && s.host === prevHost) draw();
+        else load();
+      },
       range(r) { s.range = r; s.from = s.to = null; load(); },
       reset() { if (s.from != null) { s.from = s.to = null; load(); } },
       zoom(a, b, wait) {
         const now = Date.now();
-        if (b > now) { a -= b - now; b = now; }
+        const maxSpan = RANGE[s.range] || DAY;
+        const earliest = now - Math.max(maxSpan, 30 * DAY);
+        let span = b - a;
+        // Zooming back out to the full preset window snaps cleanly to unzoomed instead of drifting past the data.
+        if (span >= maxSpan * 0.98) {
+          if (s.from != null) { s.from = s.to = null; s.cur = null; draw(); clearTimeout(s.wheel); s.wheel = setTimeout(load, wait || 0); }
+          return;
+        }
+        span = Math.max(5 * MIN, Math.min(maxSpan, span));
+        if (b > now) { b = now; a = b - span; }
+        if (a < earliest) { a = earliest; b = Math.min(now, a + span); }
         s.from = a; s.to = b; s.cur = null; draw();        // show what is held at once, refine when the data lands
         clearTimeout(s.wheel); s.wheel = setTimeout(load, wait || 0);
       },
@@ -287,8 +318,13 @@
       el.addEventListener('dblclick', api.reset);
       el.addEventListener('wheel', (e) => {
         if (!e.deltaY || !s.data) return;
+        // On the main page round tube, require Ctrl/Meta (trackpad pinch-to-zoom) so normal
+        // page scrolling never accidentally hijacks scroll or zooms out of the data window.
+        if (el === hit && !e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
-        const [a, b] = win(), u = frac(e), t = a + (b - a) * u, span = Math.max(5 * MIN, Math.min(90 * DAY, (b - a) * (e.deltaY < 0 ? 0.8 : 1.25)));
+        const [a, b] = win(), maxSpan = RANGE[s.range] || DAY, u = frac(e), t = a + (b - a) * u;
+        const factor = e.deltaY < 0 ? 0.8 : 1.25;
+        const span = Math.max(5 * MIN, Math.min(maxSpan, (b - a) * factor));
         api.zoom(t - span * u, t + span * (1 - u), 250);   // the server allows 100 requests a minute
       }, { passive: false });
     });
@@ -297,7 +333,9 @@
       const k = e.key.toLowerCase();
       if (k === 'f') api.flat(); else if (k === 'r') api.reset(); else if (k === 'escape' && s.open) api.flat(false);
     });
-    load();
+    const seed = readSeed('hw-seed');
+    if (seed) applyData(seed);
+    else load();
     setInterval(() => { if (!s.drag && s.from == null) load(); }, 60000);
   }
 
@@ -425,7 +463,9 @@
     });
     document.addEventListener('htmx:afterSwap', (e) => { if (e.target.id === 'cmd-lamps') redraw(); });
     bus.tty = { redraw };
-    redraw(); loadAlerts();
+    const seededAlerts = readSeed('alerts-seed');
+    if (Array.isArray(seededAlerts)) { alerts = seededAlerts; redraw(); }
+    else { redraw(); loadAlerts(); }
     setInterval(loadAlerts, 60000);
   }
 

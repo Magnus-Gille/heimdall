@@ -473,9 +473,39 @@ app.get('/api/summary', async (request, reply) => {
   reply.header('Content-Type', 'text/plain; charset=utf-8').send(lines.join('\n'));
 });
 
+const TELEMETRY_CACHE_TTL_MS = 30 * 1000;
+const telemetryCache = new Map();
+
+function getCachedTelemetry({ host = 'all', range = '24h', from = null, to = null, points = null } = {}) {
+  const tsNow = now();
+  const useCache = from == null && to == null;
+  const cacheKey = useCache ? `${host}|${range}|${points || ''}` : null;
+  if (cacheKey) {
+    const entry = telemetryCache.get(cacheKey);
+    if (entry && tsNow - entry.at < TELEMETRY_CACHE_TTL_MS) return entry.payload;
+  }
+  const payload = getHardwareTelemetry(db, {
+    host,
+    range,
+    from,
+    to,
+    points,
+    now: tsNow,
+    thresholds: fleetConfig.thresholds,
+    aliases: fleetConfig.hostAliases,
+    baselineVersion: gitVersion,
+  });
+  if (cacheKey) {
+    if (telemetryCache.size >= 16) telemetryCache.delete(telemetryCache.keys().next().value);
+    telemetryCache.set(cacheKey, { at: tsNow, payload });
+  }
+  return payload;
+}
+
 // Dashboard page
 app.get('/', async (request, reply) => {
   const activeAlerts = getActiveAlerts(db);
+  const initialTelemetry = getCachedTelemetry({ host: 'all', range: '24h', points: 240 });
   reply.header('Content-Type', 'text/html; charset=utf-8').send(overviewPage(gitVersion, {
     db,
     now: Date.now(),
@@ -485,6 +515,7 @@ app.get('/', async (request, reply) => {
     alerts: activeAlerts,
     versions: getLatestServiceVersions(db),
     overallStatus: computeOverallStatus(db),
+    initialTelemetry,
   }));
 });
 
@@ -528,17 +559,7 @@ app.get('/api/telemetry/history', async (request, reply) => {
   if (host !== 'all' && !isValidMetricHost(db, host)) {
     return reply.code(400).send({ error: 'Invalid host' });
   }
-  const payload = getHardwareTelemetry(db, {
-    host,
-    range,
-    from,
-    to,
-    points,
-    now: now(),
-    thresholds: fleetConfig.thresholds,
-    aliases: fleetConfig.hostAliases,
-    baselineVersion: gitVersion,
-  });
+  const payload = getCachedTelemetry({ host, range, from, to, points });
   return reply.header('Cache-Control', 'private, no-store').send(payload);
 });
 
@@ -1375,7 +1396,7 @@ app.addHook('onSend', async (request, reply, payload) => {
   return payload;
 });
 
-return { app, db, serviceConfigs, plane, getRuntimeVersion: () => gitVersion };
+return { app, db, serviceConfigs, plane, warmTelemetry: () => getCachedTelemetry({ host: 'all', range: '24h', points: 240 }), getRuntimeVersion: () => gitVersion };
 } // end buildApp
 
 module.exports = { buildApp };
@@ -1401,7 +1422,7 @@ const startupRegistry = loadServicesWithMeta();
 assertSafeStartupTargets(startupRegistry.services);
 loadDiskThresholds();
 
-const { app, db, serviceConfigs, plane, getRuntimeVersion } = buildApp();
+const { app, db, serviceConfigs, plane, warmTelemetry, getRuntimeVersion } = buildApp();
 
 app.listen({ host: HOST, port: PORT }, (err, address) => {
   if (err) {
@@ -1465,6 +1486,12 @@ app.listen({ host: HOST, port: PORT }, (err, address) => {
   const warmCodeHealth = () => {
     loadCodeHealthSummaries(db, { now: Date.now(), enabled: true, configured: true }).catch(() => {});
   };
+  const refreshTelemetry = () => {
+    try { warmTelemetry(); } catch { /* ignore */ }
+  };
+  setTimeout(refreshTelemetry, 200);
+  const telWarmTimer = setInterval(refreshTelemetry, 25 * 1000);
+  if (telWarmTimer.unref) telWarmTimer.unref();
   setTimeout(warmCodeHealth, 500);
   const chWarmTimer = setInterval(warmCodeHealth, 4 * 60 * 1000);
   if (chWarmTimer.unref) chWarmTimer.unref();
