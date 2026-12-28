@@ -119,14 +119,26 @@ describe('listThermalZones + selectCpuTempC — representative layouts', () => {
 
   it('unreadable zone (EACCES on temp) — unknown, not a healthy 0', () => {
     const root = makeSysfsRoot();
+    const origReadFileSync = fs.readFileSync;
     try {
-      writeZones(root, [{ index: 0, type: 'cpu-thermal', temp: 45000, unreadable: true }]);
+      writeZones(root, [{ index: 0, type: 'cpu-thermal', temp: 45000 }]);
+      const tempFile = path.join(root, 'thermal_zone0', 'temp');
+      // Inject EACCES directly rather than relying on chmod 000, which root bypasses in containers (HEIM-127).
+      fs.readFileSync = (filePath, ...rest) => {
+        if (filePath === tempFile) {
+          const err = new Error(`EACCES: permission denied, open '${tempFile}'`);
+          err.code = 'EACCES';
+          throw err;
+        }
+        return origReadFileSync.call(fs, filePath, ...rest);
+      };
       const result = selectCpuTempC(listThermalZones(root).zones);
       assert.equal(result.status, 'unknown');
       assert.equal(result.reason, 'zone-unreadable');
       assert.equal(result.value, null);
       assert.equal(result.zoneType, 'cpu-thermal'); // the zone was found, just unreadable
     } finally {
+      fs.readFileSync = origReadFileSync;
       cleanup(root);
     }
   });

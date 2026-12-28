@@ -107,20 +107,31 @@ evidence/<producer-files>.json    # optional supporting files referenced by evid
 ```
 
 #### Minimal `evidence-index.json` (exact keys required)
-Every `ref:...` appearing inside a snapshot (other than top-level `snapshot_id`) MUST resolve in `evidence-index.json`:
+Every `ref:...` appearing inside a snapshot (other than top-level `snapshot_id`) MUST resolve in `evidence-index.json`. Only three `kind` values are accepted (`validateEvidenceIndex` in `src/code-health/artifact.js`):
+- `{ "kind": "artifact-file", "path": "evidence/..." }` (or `snapshots/...` / `scope-registry.json`)
+- `{ "kind": "source", "path": "relative/repo/path", "line": 1 }`
+- `{ "kind": "github-run", "run_id": 123456, "attempt": 1 }`
+
+For standard flat-slot repos, `source.run_ref` MUST be exactly `ref:github-run-<run_id>-attempt-<attempt>` (only `gille-inference` and `tokenatlas` use per-metric suffixed run refs).
+
 ```json
 {
   "version": "1.0",
   "refs": {
-    "ref:slot-complex-functions": { "kind": "artifact-file", "path": "evidence/complexity.json" },
-    "ref:github-run-123456-attempt-1": { "kind": "external-ref", "description": "GitHub Actions run 123456 attempt 1" }
+    "ref:slot-complex-functions": { "kind": "artifact-file", "path": "evidence/slots.json" },
+    "ref:slot-unused-candidates": { "kind": "artifact-file", "path": "evidence/slots.json" },
+    "ref:slot-coverage": { "kind": "artifact-file", "path": "evidence/slots.json" },
+    "ref:slot-ci-first-attempt": { "kind": "artifact-file", "path": "evidence/slots.json" },
+    "ref:slot-confirmed-regressions": { "kind": "artifact-file", "path": "evidence/slots.json" },
+    "ref:inventory-src": { "kind": "artifact-file", "path": "evidence/inventory.json" },
+    "ref:github-run-123456-attempt-1": { "kind": "github-run", "run_id": 123456, "attempt": 1 }
   }
 }
 ```
 
 #### Minimal `snapshots/objective.json` skeleton
 Validate locally against `src/code-health/contract/docs/code-health-objective-v1.schema.json`
-and `src/code-health/contract/scripts/lib/code-health-objective.mjs` before uploading:
+and `src/code-health/contract/scripts/lib/code-health-objective.mjs` before uploading. Note that measured metrics require `"reason": null`, `source.language`, `source.platform`, and a non-null `population` with at least one `included_refs` entry:
 ```json
 {
   "contract_version": "1.0",
@@ -134,19 +145,25 @@ and `src/code-health/contract/scripts/lib/code-health-objective.mjs` before uplo
     "complex_functions": {
       "slot_ref": "ref:slot-complex-functions",
       "status": "measured",
+      "reason": null,
       "observed_at": "2026-12-27T12:00:00Z",
       "unit": "functions",
       "source": {
         "run_ref": "ref:github-run-123456-attempt-1",
         "attempt": 1,
         "tool": { "name": "eslint-complexity", "version": "1.0.0" },
+        "language": "typescript",
+        "platform": "linux-x64",
         "metric_version": "objective-metrics-v1",
         "scope_version": "repo-functions-v1",
-        "config_digest": { "algorithm": "sha256", "value": "<64-hex>" },
-        "scope_digest": { "algorithm": "sha256", "value": "<64-hex>" },
+        "config_digest": { "algorithm": "sha256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        "scope_digest": { "algorithm": "sha256", "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
         "feature_refs": []
       },
-      "population": null,
+      "population": {
+        "included_refs": ["ref:inventory-src"],
+        "excluded_refs": []
+      },
       "payload": {
         "algorithm": "cyclomatic-complexity-v1",
         "threshold": 15,
