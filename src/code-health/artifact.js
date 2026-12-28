@@ -325,10 +325,11 @@ function validateSnapshotAgainstRegistry(snapshot, repository, provenance) {
     const slot = expected.byRef.get(metric.slot_ref);
     if (!slot || slot.metric !== metricName) throw new Error(`snapshot slot is not registered for ${repository.name}/${metricName}`);
     if (metric.source) {
-      // tokenatlas measures only complex_functions; its other slots carry no source (unknown / not-collected).
+      // tokenatlas measures complex_functions, unused_candidates (vulture) and coverage; ci_first_attempt and
+      // confirmed_regressions carry no source (unsupported / not-collected), so they have no suffix.
       const suffix = repository.name === 'gille-inference'
         ? ({ complex_functions: 'complexity', unused_candidates: 'knip', coverage: 'coverage', ci_first_attempt: 'ci' })[metricName]
-        : repository.name === 'tokenatlas' ? ({ complex_functions: 'complexity' })[metricName] : null;
+        : repository.name === 'tokenatlas' ? ({ complex_functions: 'complexity', unused_candidates: 'vulture', coverage: 'coverage' })[metricName] : null;
       const expectedRunRef = repository.name !== 'gille-inference' && repository.name !== 'tokenatlas'
         ? `ref:github-run-${provenance.runId}-attempt-${provenance.attempt}`
         : suffix ? `ref:collection-gha-${provenance.runId}-attempt-${provenance.attempt}-${suffix}` : null;
