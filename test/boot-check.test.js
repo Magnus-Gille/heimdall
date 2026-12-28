@@ -406,6 +406,28 @@ async function testPerformThrowingProbeTreatedAsDown() {
   db.close();
 }
 
+async function testCollectorWatchdogIncludesStoredError() {
+  const db = makeDb();
+  const ts = '2026-06-20T00:05:00Z';
+  const runSec = Math.floor(Date.parse(ts) / 1000);
+  db.prepare('INSERT INTO metrics (timestamp, host, metric, value, unit) VALUES (?, ?, ?, ?, ?)')
+    .run(ts, 'control-node', 'collector_success', 0, 'boolean');
+  db.prepare('INSERT INTO metrics (timestamp, host, metric, value, unit) VALUES (?, ?, ?, ?, ?)')
+    .run(ts, 'control-node', 'collector_last_run', runSec, 'epoch');
+  db.prepare('INSERT INTO metrics (timestamp, host, metric, value, unit, metadata) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(ts, 'control-node', 'collector_last_error', null, 'text', JSON.stringify({ error: 'nas: malformed (section 9)' }));
+
+  const { reconcileCollectorWatchdog } = require('../src/boot-check');
+  const evidence = reconcileCollectorWatchdog(db, ts);
+  assert.strictEqual(evidence.healthy, false);
+  assert.strictEqual(evidence.reason, 'last collector cycle failed: nas: malformed (section 9)');
+  const alerts = activeAlerts(db);
+  assert.strictEqual(alerts.length, 1);
+  assert.strictEqual(alerts[0].detail, 'last collector cycle failed: nas: malformed (section 9)');
+  console.log('  PASS: collector watchdog includes stored collector_last_error detail');
+  db.close();
+}
+
 async function main() {
   console.log('Boot Health Check Tests:');
   testSelectBootServices();
@@ -417,6 +439,7 @@ async function main() {
   await testProbeRetryStaysDown();
   await testPerformAllUp();
   await testCollectorWatchdogAlertsWhenTheCollectorStops();
+  await testCollectorWatchdogIncludesStoredError();
   await testCollectorWatchdogRetriesFailedNotification();
   await testPerformSomeDown();
   await testPerformResolvesOnRecovery();

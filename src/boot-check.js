@@ -38,9 +38,9 @@ function collectorHealthEvidence(db, checkedAt, maxAgeMs = COLLECTOR_WATCHDOG_MA
     return { healthy: false, reason: 'collector watchdog freshness window is malformed' };
   }
   const rows = db.prepare(`
-    SELECT metric, value, timestamp
+    SELECT metric, value, timestamp, metadata
     FROM metrics
-    WHERE host = 'control-node' AND metric IN ('collector_success', 'collector_last_run')
+    WHERE host = 'control-node' AND metric IN ('collector_success', 'collector_last_run', 'collector_last_error')
     ORDER BY timestamp DESC
   `).all();
   const latest = {};
@@ -53,7 +53,22 @@ function collectorHealthEvidence(db, checkedAt, maxAgeMs = COLLECTOR_WATCHDOG_MA
   if (success.timestamp !== lastRun.timestamp) {
     return { healthy: false, reason: 'collector health evidence belongs to different cycles' };
   }
-  if (success.value !== 1) return { healthy: false, reason: 'last collector cycle failed' };
+  if (success.value !== 1) {
+    let storedError = null;
+    const errRow = latest.collector_last_error;
+    if (errRow && errRow.timestamp === success.timestamp && errRow.metadata) {
+      try {
+        const parsed = typeof errRow.metadata === 'string' ? JSON.parse(errRow.metadata) : errRow.metadata;
+        if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+          storedError = parsed.error.trim();
+        }
+      } catch { /* ignore malformed metadata */ }
+    }
+    return {
+      healthy: false,
+      reason: storedError ? `last collector cycle failed: ${storedError}` : 'last collector cycle failed',
+    };
+  }
   if (!Number.isFinite(Number(lastRun.value)) || Number(lastRun.value) <= 0) {
     return { healthy: false, reason: 'collector run timestamp is malformed' };
   }
