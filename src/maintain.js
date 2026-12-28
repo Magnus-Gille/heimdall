@@ -79,7 +79,7 @@ function run() {
 
     // 5b. Delete old code_health_audit rows (keep 30 days)
     try {
-      const deleteAudit = db.prepare('DELETE FROM code_health_audit WHERE created_at < ?').run(thirtyDaysAgo);
+      const deleteAudit = db.prepare('DELETE FROM code_health_audit WHERE event_at < ?').run(thirtyDaysAgo);
       console.log(`  Deleted ${deleteAudit.changes} old code_health_audit rows`);
     } catch { /* table may not exist in older schemas */ }
 
