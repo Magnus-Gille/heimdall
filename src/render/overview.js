@@ -381,7 +381,7 @@ function overviewFleetMachines(machines = []) {
  */
 function overviewPage(gitVersion, deps = {}) {
   const {
-    db, now = Date.now(), thresholds, snapshots = [], alertCount = 0, alerts = null, versions = [], overallStatus = null,
+    db, now = Date.now(), thresholds, snapshots = [], alertCount = 0, alerts = null, versions = [], overallStatus = null, initialTelemetry = null,
   } = deps;
   const machines = overviewFleetMachines(buildMachines(db, now, thresholds, { baselineVersion: gitVersion }));
   const status = buildOverviewStatus({ machines, snapshots, alertCount, alerts, versions, overallStatus });
@@ -451,7 +451,9 @@ function overviewPage(gitVersion, deps = {}) {
         ${deploysGridFragment(versions, { exceptionsOnly: true })}
       </div>
     </details>
-  </main>`;
+  </main>
+  ${initialTelemetry ? `<template id="hw-seed">${esc(JSON.stringify(initialTelemetry))}</template>` : ''}
+  ${Array.isArray(alerts) ? `<template id="alerts-seed">${esc(JSON.stringify(alerts))}</template>` : ''}`;
 
   return pageShell({
     title: 'Heimdall — Command Deck',
