@@ -308,6 +308,19 @@ function pruneExpiredEvidence(db, nowValue = new Date()) {
   return transaction();
 }
 
+const objectiveHistoryCache = new WeakMap();
+
+function historyFingerprint(db, repoOwner, repoName, asOf) {
+  const snap = db.prepare(`SELECT COUNT(*) AS n, MAX(collected_at) AS max_at, MAX(snapshot_id) AS max_id
+    FROM code_health_objective_snapshots
+    WHERE repo_owner = ? AND repo_name = ? AND expires_at > ?`).get(repoOwner, repoName, asOf);
+  const gap = db.prepare(`SELECT COUNT(*) AS n, MAX(collected_at) AS max_at
+    FROM code_health_objective_gaps
+    WHERE repo_owner = ? AND repo_name = ? AND expires_at > ?`).get(repoOwner, repoName, asOf);
+  const minuteBucket = Math.floor(Date.parse(asOf) / 60000);
+  return `${snap.n}|${snap.max_at || ''}|${snap.max_id || ''}|${gap.n}|${gap.max_at || ''}|${minuteBucket}`;
+}
+
 function currentStatus(contract, schema, snapshot, metricName, asOf) {
   return contract.currentMetricStatus(schema, snapshot, metricName, asOf);
 }
@@ -322,6 +335,17 @@ async function getObjectiveHistory(db, {
   const expected = EXPECTED_SLOTS.get(repoName);
   if (!expected || expected.source.owner !== repoOwner) throw new TypeError('repository is not in the registered code-health sources');
   const asOf = isoNow(asOfValue);
+  let dbCache = objectiveHistoryCache.get(db);
+  if (!dbCache) {
+    dbCache = new Map();
+    objectiveHistoryCache.set(db, dbCache);
+  }
+  const cacheKey = `${repoOwner}/${repoName}:${days}`;
+  const fingerprint = historyFingerprint(db, repoOwner, repoName, asOf);
+  const cached = dbCache.get(cacheKey);
+  if (cached && cached.fingerprint === fingerprint) {
+    return cached.value;
+  }
   const since = new Date(Date.parse(asOf) - days * 86400000).toISOString();
   const records = db.prepare(`SELECT snapshot_id, observed_at, collected_at, expires_at, source_run_id, source_attempt, payload_json
     FROM code_health_objective_snapshots
@@ -408,7 +432,9 @@ async function getObjectiveHistory(db, {
     // windows. A missed collection is stored as a gap and stays in points.
     return { ...registeredSlot, latest, points: allPoints.filter((point) => !isCadenceRow(point)) };
   });
-  return { repo_owner: repoOwner, repo_name: repoName, window_days: days, since, as_of: asOf, retention_months: 6, slots };
+  const result = { repo_owner: repoOwner, repo_name: repoName, window_days: days, since, as_of: asOf, retention_months: 6, slots };
+  dbCache.set(cacheKey, { fingerprint, value: result });
+  return result;
 }
 
 function readObjectiveSourceState(db, { repoOwner, repoName, enabled = false, configured = false } = {}) {

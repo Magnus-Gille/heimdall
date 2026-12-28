@@ -1458,9 +1458,16 @@ app.listen({ host: HOST, port: PORT }, (err, address) => {
   const discoveryTimer = setInterval(runDiscovery, 60000);
   if (discoveryTimer.unref) discoveryTimer.unref();
 
-  // Pre-warm Plane ticket cache on boot and keep it fresh in the background
-  // so /, /tickets, and /api/agent/brief never block on a cold Plane fetch.
+  // Pre-warm Plane ticket cache and Code Health history cache on boot and keep
+  // them fresh in the background so /, /tickets, /code-health, and
+  // /api/agent/brief never block on cold fetches or schema validation.
   plane.start();
+  const warmCodeHealth = () => {
+    loadCodeHealthSummaries(db, { now: Date.now(), enabled: true, configured: true }).catch(() => {});
+  };
+  setTimeout(warmCodeHealth, 500);
+  const chWarmTimer = setInterval(warmCodeHealth, 4 * 60 * 1000);
+  if (chWarmTimer.unref) chWarmTimer.unref();
 });
 
 // Graceful shutdown
