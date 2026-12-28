@@ -5,7 +5,7 @@
  *
  * This is the ONE piece of genuinely service-specific code in the platform. It
  * renders the M5 inference box's focused operator view (live state, basic use,
- * and available models) on the generic service-page platform, by reusing the
+ * known jobs and available models) on the generic service-page platform, by reusing the
  * proven v1 data layer (`src/m5.js`) and card renderers (`src/html.js`).
  *
  * Why reuse rather than re-implement: M5 parity is the P2 acceptance gate, and
@@ -43,6 +43,7 @@ const GATEWAY_DEFAULT = process.env.HOMESERVER_GATEWAY_URL || 'http://127.0.0.1:
  */
 const M5_PANELS = [
   { id: 'm5-overview', view: 'overview', label: 'M5 usage', source: '/ops/summary', refresh: 60, fullWidth: true },
+  { id: 'm5-queue', view: 'queue', label: 'Jobs', source: '/ops/queue', refresh: 60, fullWidth: true },
   { id: 'm5-models', view: 'models', label: 'Models', source: '/models', refresh: 60, fullWidth: true },
 ];
 
@@ -76,6 +77,7 @@ function buildM5Descriptor(opts = {}) {
       health: `${b}/healthz`,
       metrics: `${b}/metrics`,
       operations: `${b}/ops/summary`,
+      queue: `${b}/ops/queue`,
       ledger: `${b}/ledger`,
       repo: 'https://github.com/Magnus-Gille/gille-inference',
     },
@@ -160,6 +162,10 @@ async function renderPanel(panel, deps = {}) {
         usage: operations.summary || null,
         error: operations.error || null,
       });
+    }
+
+    case 'queue': {
+      return html.m5QueueCard(await m5.fetchQueue(base));
     }
 
     case 'status': {

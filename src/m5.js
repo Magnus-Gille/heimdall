@@ -143,6 +143,75 @@ async function fetchOperations(
   }
 }
 
+const QUEUE_SOURCES = ['evals', 'jobs', 'ask', 'delegate', 'image', 'code_loop'];
+const QUEUE_BLOCKS = ['maintenance', 'model_hold', 'key_hold', 'evals_paused'];
+const QUEUE_SWITCHES = ['evals_resume', 'evals_pause'];
+const QUEUE_UNKNOWN = ['jobs', 'evals', 'evals_plan'];
+
+/**
+ * Live GET /ops/queue (gille-inference INFER-753): known running and waiting work on the M5.
+ * Same monitor key and same rule as fetchOperations: only validated, bounded fields pass.
+ */
+async function fetchQueue(
+  baseUrl = GATEWAY_DEFAULT,
+  apiKey = process.env.HOMESERVER_GATEWAY_API_KEY,
+  opts = {},
+) {
+  const safeOpts = opts !== null && typeof opts === 'object' ? opts : {};
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), LEDGER_TIMEOUT_MS);
+  try {
+    const fetchImpl = safeOpts._fetch || globalThis.fetch;
+    if (typeof fetchImpl !== 'function') return { error: 'fetch unavailable' };
+    const base = String(baseUrl).replace(/\/$/, '');
+    const res = await fetchImpl(`${base}/ops/queue`, { headers: authHeaders(apiKey), signal: ctrl.signal });
+    // A gateway without the route refuses it for a monitor key (403) and has no such page for others (404).
+    if (res.status === 403 || res.status === 404) return { error: 'the gateway does not offer the job list yet' };
+    if (!res.ok) return { error: `queue HTTP ${res.status}` };
+    const body = await res.json();
+    if (
+      !body || body.schema !== 'm5-queue/v1' || nonNegativeNumber(body.total) === null
+      || !Array.isArray(body.items) || body.items.length > 100
+      || !Array.isArray(body.blocks) || body.blocks.length > 10
+      || !Array.isArray(body.planned) || body.planned.length > 10
+      || !Array.isArray(body.unknown) || body.unknown.length > 10
+    ) return { error: 'queue response malformed' };
+    const text = (v) => (typeof v === 'string' && v.length <= 100 ? v : null);
+    const time = (v) => (typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v)) ? v : null);
+    const objects = (list) => list.every((v) => v !== null && typeof v === 'object');
+    if (
+      !objects(body.items) || !objects(body.blocks) || !objects(body.planned)
+      || !time(body.generatedAt)
+      || !body.items.every((i) => QUEUE_SOURCES.includes(i.source) && ['running', 'waiting', 'unknown'].includes(i.state))
+      || !body.blocks.every((b) => QUEUE_BLOCKS.includes(b.kind))
+      || !body.planned.every((p) => QUEUE_SWITCHES.includes(p.action) && time(p.at))
+      || !body.unknown.every((u) => QUEUE_UNKNOWN.includes(u))
+    ) return { error: 'queue response malformed' };
+    return {
+      queue: {
+        generatedAt: body.generatedAt,
+        total: body.total,
+        items: body.items.map((i) => {
+          const p = i.progress;
+          const counted = p && nonNegativeNumber(p.done) !== null && nonNegativeNumber(p.total) !== null;
+          return {
+            source: i.source, state: i.state, name: text(i.name), waitsFor: text(i.waitsFor),
+            queuedAt: time(i.queuedAt), startedAt: time(i.startedAt), endsBy: time(i.endsBy),
+            progress: counted ? { done: p.done, total: p.total } : null,
+          };
+        }),
+        blocks: body.blocks.map((b) => ({ kind: b.kind, name: text(b.name), since: time(b.since), until: time(b.until) })),
+        planned: body.planned.map((p) => ({ action: p.action, at: p.at })),
+        unknown: [...body.unknown],
+      },
+    };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Live GET /ledger. Best-effort: returns { report, recent } on success, or { error } on any
  * failure (unreachable / non-2xx / unparseable). NEVER throws — the card renders a clean note.
@@ -710,6 +779,7 @@ module.exports = {
   STATIC_FINDINGS,
   fetchHealth,
   fetchOperations,
+  fetchQueue,
   fetchLedger,
   fetchModels,
   fetchMetrics,
