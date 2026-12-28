@@ -72,7 +72,7 @@ function zipStored(entries) {
 }
 
 // Mirrors the tokenatlas producer (scripts/code_health/produce.py): only complex_functions is measured.
-function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID, attemptValue = 1 } = {}) {
+function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID, attemptValue = 1, measureAll = false, unusedSuffix = 'vulture', coverageSuffix = 'coverage', ciSource = false } = {}) {
   const runRef = `ref:collection-gha-${RUN_ID}-attempt-1-${runRefSuffix}`;
   const digest = (c) => ({ algorithm: 'sha256', value: c.repeat(64) });
   const metrics = {
@@ -91,12 +91,42 @@ function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID, at
   for (const [metric, slotRef, unit] of SLOTS) {
     metrics[metric] = { slot_ref: slotRef, status: 'unknown', reason: 'not-collected', observed_at: NOW, unit, source: null, population: null, payload: null };
   }
-  const refs = {
+  const refs = {};
+  const sourceFor = (suffix, tool, metricVersion, scopeVersion) => ({
+    run_ref: `ref:collection-gha-${RUN_ID}-attempt-1-${suffix}`, attempt: 1, tool,
+    language: 'python', platform: 'linux-x64', feature_refs: [], metric_version: metricVersion,
+    scope_version: scopeVersion, config_digest: digest('c'), scope_digest: digest('d'),
+  });
+  if (measureAll) {
+    const unusedSource = sourceFor(unusedSuffix, { name: 'vulture', version: '2.16' }, 'unused-candidates-v1', 'py-vulture-unqualified-v1');
+    metrics.unused_candidates = {
+      slot_ref: 'ref:slot-unused-candidates', status: 'measured', observed_at: NOW, unit: 'candidates', source: unusedSource,
+      population: { included_refs: ['ref:inventory-python-unused'], excluded_refs: [] },
+      payload: { graph_status: 'unqualified', candidate_count: 5, validated_count: 0, false_positive_count: 0, uncertain_count: 5, owner_validation_refs: [], graph_qualification_ref: null },
+      reason: null,
+    };
+    const coverageSource = sourceFor(coverageSuffix, { name: 'coverage-py', version: '7.18.1' }, 'coverage-lines-v1', 'py-package-lines-v1');
+    metrics.coverage = {
+      slot_ref: 'ref:slot-coverage', status: 'measured', observed_at: NOW, unit: 'lines', source: coverageSource,
+      population: { included_refs: ['ref:inventory-python-coverage'], excluded_refs: ['ref:scope-tests'] },
+      payload: { profile_refs: ['ref:coverage-profile-clean'], measure: 'lines', covered: 80, eligible: 100, emitted_source_files: 3, eligible_source_files: 3, includes_inline_tests: false, clean_profiles: true, source_inventory: 'complete-declared-inventory' },
+      reason: null,
+    };
+    metrics.ci_first_attempt = { slot_ref: 'ref:slot-ci-first-attempt', status: 'unsupported', reason: 'unsupported-tool', observed_at: NOW, unit: 'runs', source: null, population: null, payload: null };
+    for (const ref of ['ref:inventory-python-unused', 'ref:inventory-python-coverage', 'ref:scope-tests', 'ref:coverage-profile-clean']) refs[ref] = { kind: 'artifact-file', path: 'evidence/complexity.json' };
+    refs[unusedSource.run_ref] = { kind: 'github-run', run_id: RUN_ID, attempt: 1 };
+    refs[coverageSource.run_ref] = { kind: 'github-run', run_id: RUN_ID, attempt: 1 };
+  }
+  if (ciSource) {
+    metrics.ci_first_attempt = { ...metrics.ci_first_attempt, status: 'unsupported', reason: 'unsupported-tool', source: sourceFor('ci', { name: 'github-actions-api', version: '2022-11-28' }, 'ci-first-attempt-v1', 'ci-first-attempt-unsupported-v1') };
+    refs[metrics.ci_first_attempt.source.run_ref] = { kind: 'github-run', run_id: RUN_ID, attempt: 1 };
+  }
+  Object.assign(refs, {
     'ref:slot-complex-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
     'ref:inventory-python-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
     'ref:scope-tests-and-lambdas': { kind: 'artifact-file', path: 'evidence/complexity.json' },
     [runRef]: { kind: 'github-run', run_id: runIdValue, attempt: attemptValue },
-  };
+  });
   for (const [, slotRef] of SLOTS) refs[slotRef] = { kind: 'artifact-file', path: 'evidence/complexity.json' };
   return zipStored([
     ['manifest.json', JSON.stringify({
@@ -147,6 +177,24 @@ describe('tokenatlas artifact admission', () => {
     const metrics = parsed.snapshots[0].metrics;
     assert.equal(metrics.complex_functions.status, 'measured');
     for (const [metric] of SLOTS) assert.equal(metrics[metric].status, 'unknown');
+  });
+
+  it('parses measured unused_candidates (vulture) and coverage with ci_first_attempt unsupported', async () => {
+    const parsed = await parseObjectiveArtifact(tokenatlasBundle({ measureAll: true }), provenance);
+    const metrics = parsed.snapshots[0].metrics;
+    assert.equal(metrics.unused_candidates.status, 'measured');
+    assert.equal(metrics.coverage.status, 'measured');
+    assert.equal(metrics.ci_first_attempt.status, 'unsupported');
+    assert.equal(metrics.confirmed_regressions.status, 'unknown');
+  });
+
+  it('rejects the wrong run-reference suffix for unused_candidates and coverage', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ measureAll: true, unusedSuffix: 'knip' }), provenance), /not bound to authenticated workflow run/);
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ measureAll: true, coverageSuffix: 'cov' }), provenance), /not bound to authenticated workflow run/);
+  });
+
+  it('rejects a source on ci_first_attempt, which has no registered suffix', async () => {
+    await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ ciSource: true }), provenance), /not bound to authenticated workflow run/);
   });
 
   it('rejects a run reference that is not bound to the authenticated run', async () => {
