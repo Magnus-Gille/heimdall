@@ -294,8 +294,12 @@ async function run() {
           nasEvidence.missing = [`remote probes (${failures} failed)`];
         }
         recordProbe('nas', nasEvidence);
+        const nasIssues = [
+          ...(nasEvidence.missing || []),
+          ...(nasEvidence.malformed || []),
+        ];
         if (nasEvidence.status !== 'success') {
-          collectorLastError = `nas: ${nasEvidence.status}${nasEvidence.missing ? ` (${nasEvidence.missing.join(', ')})` : ''}`;
+          collectorLastError = `nas: ${nasEvidence.status}${nasIssues.length ? ` (${nasIssues.join(', ')})` : ''}`;
         }
 
         // Derive CPU-busy % from this cycle's ticks vs. the previous cycle (before insert)
@@ -323,11 +327,17 @@ async function run() {
             'NAS SSH succeeded but all probes failed', null, 'collector');
           console.log('  NAS: degraded (all probes failed)');
         } else {
-          recordState(db, STATES.DEGRADED, `${failures} probes failed`);
+          const prevNasState = getState(db);
+          const detail = nasIssues.length
+            ? `${nasEvidence.status}: ${nasIssues.join(', ')}`
+            : `${failures} probes failed`;
+          recordState(db, STATES.DEGRADED, detail);
           syncNasAlert(db, STATES.DEGRADED);
-          logEvent(db, 'nas', 'system', 'warning',
-            `NAS degraded: ${failures} probes failed`, null, 'collector');
-          console.log(`  NAS: degraded (${failures} probes failed)`);
+          if (prevNasState.state !== STATES.DEGRADED || prevNasState.detail !== detail) {
+            logEvent(db, 'nas', 'system', 'warning',
+              `NAS degraded: ${failures} probes failed`, detail, 'collector');
+          }
+          console.log(`  NAS: degraded (${failures} probes failed${nasIssues.length ? `; ${detail}` : ''})`);
         }
 
         // Check NAS thresholds
@@ -693,6 +703,9 @@ async function run() {
 
   // 6. Microsoft MCP token health (from synced health file)
   try {
+    const prevMcp = db.prepare(
+      "SELECT value FROM metrics WHERE host = 'control-node' AND metric = 'microsoft_mcp_token_healthy' ORDER BY timestamp DESC LIMIT 1"
+    ).get();
     const mcpHealth = collectMicrosoftMcpHealth();
     insertMetrics(db, [{
       timestamp, host: 'control-node', metric: 'microsoft_mcp_token_healthy',
@@ -704,7 +717,7 @@ async function run() {
         ...(mcpHealth.error ? { error: mcpHealth.error } : {}),
       },
     }]);
-    if (!mcpHealth.healthy) {
+    if (!mcpHealth.healthy && (!prevMcp || prevMcp.value !== 0)) {
       logEvent(db, 'control-node', 'service', 'warning',
         `Microsoft MCP token unhealthy: ${mcpHealth.error || 'expired or stale'}`,
         null, 'collector');
@@ -714,13 +727,28 @@ async function run() {
     console.error('  Microsoft MCP health check failed:', err.message);
   }
 
-  // 7. Self-monitoring: check DB size
+  // 7. Self-monitoring: check DB size (state-transition warning only, no per-cycle event spam)
   try {
     const dbPath = process.env.DB_PATH || path.join(os.homedir(), '.heimdall', 'heimdall.db');
+    const warnMb = Math.max(50, Number.parseInt(process.env.HEIMDALL_DB_WARN_MB || '500', 10) || 500);
     const stat = require('fs').statSync(dbPath);
-    if (stat.size > 200 * 1024 * 1024) {
+    const dbSizeMb = stat.size / 1024 / 1024;
+    const prevDbWarn = db.prepare(
+      "SELECT value FROM metrics WHERE host = 'control-node' AND metric = 'heimdall_db_size_bytes' ORDER BY timestamp DESC LIMIT 1"
+    ).get();
+    insertMetrics(db, [{
+      timestamp, host: 'control-node', metric: 'heimdall_db_size_bytes',
+      value: stat.size, unit: 'bytes', metadata: null,
+    }]);
+    const warnBytes = warnMb * 1024 * 1024;
+    const wasOver = prevDbWarn && prevDbWarn.value > warnBytes;
+    if (stat.size > warnBytes && !wasOver) {
       logEvent(db, 'control-node', 'system', 'warning',
-        `Heimdall DB exceeds 200MB: ${(stat.size / 1024 / 1024).toFixed(1)}MB`,
+        `Heimdall DB exceeds ${warnMb}MB: ${dbSizeMb.toFixed(1)}MB`,
+        null, 'collector');
+    } else if (stat.size <= warnBytes && wasOver) {
+      logEvent(db, 'control-node', 'system', 'info',
+        `Heimdall DB back under ${warnMb}MB: ${dbSizeMb.toFixed(1)}MB`,
         null, 'collector');
     }
   } catch { /* ok if db file doesn't exist yet */ }

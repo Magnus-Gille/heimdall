@@ -1,9 +1,11 @@
 name: Code Health
 
 on:
+  schedule:
+    - cron: '15 4 * * *'
+  workflow_dispatch:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read

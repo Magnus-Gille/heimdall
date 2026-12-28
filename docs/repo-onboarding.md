@@ -170,11 +170,13 @@ and `src/code-health/contract/scripts/lib/code-health-objective.mjs` before uplo
 - **`confirmed_regressions`**: `status: "unknown", reason: "not-collected"` until a complete 14-day release cohort has been reviewed by `owning-maintainer`.
 
 #### Workflow skeleton (`.github/workflows/code-health.yml`)
+> Note: Heimdall's GitHub transport only admits runs triggered by `schedule` or `workflow_dispatch` (`TRUSTED_EVENTS` in `src/code-health/github-transport.js`), and filters for artifact name `code-health-v1`.
+
 ```yaml
 name: Code Health
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '15 4 * * *'
   workflow_dispatch:
 
 permissions:

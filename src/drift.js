@@ -167,11 +167,11 @@ function getDeployedCommitStamp(svc) {
     if (svc.ssh_host) {
       if (!isValidIP(svc.ssh_host)) return null;
       const knownHosts = path.join(os.homedir(), '.heimdall', 'known_hosts');
-      const key = path.join(os.homedir(), '.ssh', 'id_ed25519');
+      const key = process.env.HEIMDALL_STORAGE_SSH_KEY || path.join(os.homedir(), '.ssh', 'id_ed25519');
       const sshUser = process.env.HEIMDALL_STORAGE_SSH_USER || 'heimdall';
       if (!/^[a-zA-Z0-9._-]+$/.test(sshUser)) return null;
       raw = execSync(
-        `ssh -i ${key} -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHosts} -o BatchMode=yes ${sshUser}@${svc.ssh_host} "cat ${stampPath} 2>/dev/null"`,
+        `ssh -i ${key} -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHosts} -o BatchMode=yes ${sshUser}@${svc.ssh_host} "cat ${stampPath} 2>/dev/null"`,
         { encoding: 'utf8', timeout: 10000 }
       );
     } else {
@@ -321,8 +321,9 @@ async function collectServiceDrift(db, options = {}) {
           // Remote service: health check via SSH
           const sshUser = process.env.HEIMDALL_STORAGE_SSH_USER || 'heimdall';
           if (!/^[a-zA-Z0-9._-]+$/.test(sshUser)) throw new Error('invalid SSH user');
+          const key = process.env.HEIMDALL_STORAGE_SSH_KEY || path.join(os.homedir(), '.ssh', 'id_ed25519');
           const raw = execSyncImpl(
-            `ssh -i ~/.ssh/id_ed25519 -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${os.homedir()}/.heimdall/known_hosts ${sshUser}@${svc.ssh_host} "curl -s -m 5 -w '\\n%{http_code}' -- ${svc.health_url}"`,
+            `ssh -i ${key} -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${os.homedir()}/.heimdall/known_hosts -o BatchMode=yes ${sshUser}@${svc.ssh_host} "curl -s -m 5 -w '\\n%{http_code}' -- ${svc.health_url}"`,
             { encoding: 'utf8', timeout: 15000 }
           );
           const remoteResponse = parseRemoteHealthResponse(raw);

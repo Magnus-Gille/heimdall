@@ -12,7 +12,6 @@ function run() {
   const HOUR_MS = 3600 * 1000;
   const sevenDaysAgo = new Date(Math.floor((Date.now() - 7 * 24 * HOUR_MS) / HOUR_MS) * HOUR_MS).toISOString();
   const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString();
-  const oneYearAgo = new Date(Date.now() - 365 * 24 * 3600 * 1000).toISOString();
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
   const sixMonthsAgo = new Date(Date.now() - 180 * 24 * 3600 * 1000).toISOString();
 
@@ -73,10 +72,16 @@ function run() {
     ).run(ninetyDaysAgo);
     console.log(`  Deleted ${deleteHourly.changes} hourly rollup rows`);
 
-    // 5. Delete events older than 1 year
-    console.log('  Deleting events older than 1 year...');
-    const deleteEvents = db.prepare('DELETE FROM events WHERE timestamp < ?').run(oneYearAgo);
+    // 5. Delete events older than 90 days (prevents unbounded growth)
+    console.log('  Deleting events older than 90 days...');
+    const deleteEvents = db.prepare('DELETE FROM events WHERE timestamp < ?').run(ninetyDaysAgo);
     console.log(`  Deleted ${deleteEvents.changes} old event rows`);
+
+    // 5b. Delete old code_health_audit rows (keep 30 days)
+    try {
+      const deleteAudit = db.prepare('DELETE FROM code_health_audit WHERE created_at < ?').run(thirtyDaysAgo);
+      console.log(`  Deleted ${deleteAudit.changes} old code_health_audit rows`);
+    } catch { /* table may not exist in older schemas */ }
 
     // 6. Delete old service_versions (keep 30 days)
     const deleteSV = db.prepare('DELETE FROM service_versions WHERE checked_at < ?').run(thirtyDaysAgo);
@@ -95,9 +100,12 @@ function run() {
 
   rollupAndClean();
 
-  // VACUUM outside the transaction (cannot run inside one)
+  // VACUUM + WAL checkpoint outside the transaction (cannot run inside one)
   console.log('  Running VACUUM...');
   db.exec('VACUUM');
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch { /* ignore if not in WAL mode */ }
 
   db.close();
   console.log(`[${new Date().toISOString()}] Maintenance complete`);
