@@ -34,20 +34,21 @@ describe('inference plugin registry', () => {
 });
 
 describe('inference plugin — descriptor & snapshot', () => {
-  it('builds the M5 descriptor with only the two first-principles panels', () => {
+  it('builds the M5 descriptor with only the three first-principles panels', () => {
     const d = buildM5Descriptor({ gatewayUrl: 'http://m5.local:8080/', status: 'pass' });
     assert.equal(d.kind, 'inference');
     assert.equal(d.service.name, 'm5-gateway');
     assert.equal(d.service.instance_id, 'm5');
     assert.equal(d.status, 'pass');
-    assert.equal(d.panels.length, 2);
-    assert.deepEqual(d.panels.map((p) => p.view), ['overview', 'models']);
+    assert.equal(d.panels.length, 3);
+    assert.deepEqual(d.panels.map((p) => p.view), ['overview', 'queue', 'models']);
     assert.ok(d.panels.every((p) => p.plugin === 'inference' && typeof p.view === 'string'));
     // trailing slash on the base must not double up in the link
     assert.equal(d.links.ledger, 'http://m5.local:8080/ledger');
     assert.equal(d.links.health, 'http://m5.local:8080/healthz');
     assert.equal(d.links.metrics, 'http://m5.local:8080/metrics');
     assert.equal(d.links.operations, 'http://m5.local:8080/ops/summary');
+    assert.equal(d.links.queue, 'http://m5.local:8080/ops/queue');
   });
 
   it('m5Snapshot derives status from the collected inference_healthy metric', () => {
@@ -58,7 +59,7 @@ describe('inference plugin — descriptor & snapshot', () => {
     assert.equal(snap.status, 'pass');
     assert.equal(snap.reachable, true);
     assert.equal(snap.source, 'plugin');
-    assert.equal(snap.descriptor.panels.length, 2);
+    assert.equal(snap.descriptor.panels.length, 3);
   });
 
   it('m5Snapshot reports unreachable / null status before any metric exists', () => {
@@ -126,6 +127,52 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('Online'));
     assert.ok(html.includes('Usage data unavailable'));
     assert.ok(html.includes('503'));
+  });
+
+  const QUEUE = {
+    schema: 'm5-queue/v1', generatedAt: '2026-12-28T18:00:00.000Z', total: 5,
+    items: [
+      { source: 'jobs', name: 'dronelab', state: 'running', queuedAt: null, startedAt: '2026-12-28T17:30:00.000Z', endsBy: '2026-12-28T19:00:00.000Z', waitsFor: null, progress: null },
+      { source: 'ask', name: null, state: 'running', queuedAt: null, startedAt: null, endsBy: null, waitsFor: null, progress: { done: 4, total: 10 } },
+      { source: 'evals', name: 'live-a', state: 'waiting', queuedAt: '2026-12-27T17:00:00.000Z', startedAt: null, endsBy: null, waitsFor: 'evals_paused', progress: null },
+      { source: 'evals', name: '<b>x</b>', state: 'unknown', queuedAt: null, startedAt: null, endsBy: null, waitsFor: null, progress: null, prompt: 'private' },
+    ],
+    modelCalls: { running: 1, waiting: 0 },
+    blocks: [{ kind: 'evals_paused', name: null, since: null, until: null }, { kind: 'model_hold', name: 'qwen4', since: null, until: '2026-12-29T05:00:00.000Z' }],
+    planned: [{ action: 'evals_resume', at: '2026-12-28T21:00:00.000Z' }],
+    unknown: [],
+  };
+  const queueWith = (status, body) => fakeM5({
+    fetchQueue: (base) => M5.fetchQueue(base, 'monitor-key', { _fetch: async () => ({ ok: status === 200, status, json: async () => body }) }),
+  });
+  const renderQueue = (status, body) => renderPanel(panel('queue'), { m5: queueWith(status, body), descriptor: DESCRIPTOR });
+
+  it('queue: lists running and waiting jobs with Swedish times and escapes names', async () => {
+    const html = await renderQueue(200, QUEUE);
+    assert.ok(html.indexOf('dronelab') < html.indexOf('Waiting') && html.indexOf('Waiting') < html.indexOf('live-a'));
+    assert.ok(html.includes('since 18:30 · ends by 20:00'));
+    assert.ok(html.includes('4 of 10 done'));
+    assert.ok(html.includes('queued Sun 27 Dec 18:00 · eval queue paused'));
+    assert.ok(html.includes('Eval queue opens 22:00'));
+    assert.ok(html.includes('Reserved for qwen4 until Tue 29 Dec 06:00'));
+    assert.ok(html.includes('1 more not listed'));
+    assert.ok(html.includes('&lt;b&gt;x&lt;/b&gt;') && !html.includes('<b>x'));
+    assert.ok(!html.includes('private'));
+  });
+
+  it('queue: an empty list says None, but never when a source could not be read', async () => {
+    const empty = { ...QUEUE, items: [], total: 0, blocks: [], planned: [] };
+    assert.ok((await renderQueue(200, empty)).includes('>None<'));
+    const partial = await renderQueue(200, { ...empty, unknown: ['evals'] });
+    assert.ok(partial.includes('None known') && partial.includes('the eval queue') && partial.includes('There may be more jobs'));
+  });
+
+  it('queue: an older gateway, an error and a malformed answer are unavailable, not empty', async () => {
+    assert.ok((await renderQueue(403, {})).includes('does not offer the job list yet'));
+    assert.ok((await renderQueue(503, { status: 'busy' })).includes('queue HTTP 503'));
+    for (const bad of [null, {}, { ...QUEUE, items: [null] }, { ...QUEUE, items: [{ source: 'x', state: 'running' }] }, { ...QUEUE, planned: [{ action: 'evals_resume', at: 'soon' }] }]) {
+      assert.ok((await renderQueue(200, bad)).includes('queue response malformed'));
+    }
   });
 
   it('models: success path renders the model list', async () => {

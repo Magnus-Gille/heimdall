@@ -303,6 +303,73 @@ function m5RelativeTime(then, now) {
   return `${Math.floor(elapsed / 86400000)}d ago`;
 }
 
+const M5_QUEUE_SOURCE = {
+  evals: 'Eval', jobs: 'Heavy job', ask: 'Batch of questions', delegate: 'Delegated task', image: 'Image', code_loop: 'Code loop',
+};
+const M5_QUEUE_WAIT = {
+  evals_paused: 'eval queue paused', no_free_slot: 'no free slot', memory: 'not enough memory', host_memory: 'not enough memory',
+};
+const M5_QUEUE_UNKNOWN = { jobs: 'heavy jobs', evals: 'the eval queue', evals_plan: 'when the eval queue opens or closes' };
+
+/** Swedish local time; the date only when it is not today. */
+function m5QueueTime(at, now) {
+  const zone = { timeZone: 'Europe/Stockholm' };
+  const day = (v) => new Date(v).toLocaleDateString('sv-SE', zone);
+  const clock = new Date(at).toLocaleTimeString('sv-SE', { ...zone, hour: '2-digit', minute: '2-digit' });
+  if (day(at) === day(now)) return clock;
+  return `${new Date(at).toLocaleDateString('en-GB', { ...zone, weekday: 'short', day: 'numeric', month: 'short' })} ${clock}`;
+}
+
+function m5QueueCard({ queue, error }) {
+  if (!queue) {
+    return `<h3>Jobs</h3><div class="m5-note">Job list unavailable${error ? ` — ${esc(error)}` : ''}.</div>`;
+  }
+  const at = (v) => m5QueueTime(v, queue.generatedAt);
+  const row = (item) => {
+    const facts = [];
+    if (item.progress) facts.push(`${item.progress.done} of ${item.progress.total} done`);
+    if (item.state === 'running') {
+      if (item.startedAt) facts.push(`since ${at(item.startedAt)}`);
+      if (item.endsBy) facts.push(`ends by ${at(item.endsBy)}`);
+    } else {
+      if (item.state === 'unknown') facts.push('state unknown');
+      if (item.queuedAt) facts.push(`queued ${at(item.queuedAt)}`);
+      if (item.waitsFor) {
+        const code = item.waitsFor.replace(/^fence:/, '');
+        facts.push(Object.hasOwn(M5_QUEUE_WAIT, code) ? M5_QUEUE_WAIT[code] : code.replace(/_/g, ' '));
+      }
+    }
+    const kind = M5_QUEUE_SOURCE[item.source];
+    return `<li class="m5-job${item.state === 'running' ? ' is-running' : ''}">
+      <span class="m5-job-name">${esc(item.name || kind)}</span>
+      <span class="m5-job-kind">${item.name ? esc(kind) : ''}</span>
+      <span class="m5-job-facts">${esc(facts.join(' · '))}</span>
+    </li>`;
+  };
+  const running = queue.items.filter((i) => i.state === 'running');
+  const waiting = queue.items.filter((i) => i.state !== 'running');
+  const section = (title, items, empty) => `<div class="m5-model-section"><div class="m5-model-section-label">${title}</div>${
+    items.length ? `<ul class="m5-jobs">${items.map(row).join('')}</ul>` : `<span class="m5-muted">${empty}</span>`}</div>`;
+
+  const notes = queue.blocks.map((b) => {
+    const until = b.until ? ` until ${at(b.until)}` : '';
+    if (b.kind === 'maintenance') return `Closed for maintenance${until}`;
+    if (b.kind === 'model_hold') return `Reserved for ${b.name || 'one model'}${until}`;
+    if (b.kind === 'key_hold') return `Reserved for one key${until}`;
+    return 'Eval queue paused';
+  });
+  for (const p of queue.planned) notes.push(`Eval queue ${p.action === 'evals_resume' ? 'opens' : 'closes'} ${at(p.at)}`);
+  const missingQueues = queue.unknown.filter((u) => u !== 'evals_plan');
+  const none = missingQueues.length ? 'None known' : 'None';
+  const hidden = Math.max(0, queue.total - queue.items.length);
+  return `<h3>Jobs</h3>
+    ${notes.length ? `<div class="m5-model-chips">${notes.map((n) => `<span class="m5-model-chip">${esc(n)}</span>`).join('')}</div>` : ''}
+    ${section('Running', running, none)}
+    ${section('Waiting', waiting, none)}
+    ${hidden ? `<div class="m5-note">${esc(String(hidden))} more not listed.</div>` : ''}
+    ${queue.unknown.length ? `<div class="m5-note m5-queue-unknown"><strong>Could not read</strong> ${esc(queue.unknown.map((u) => M5_QUEUE_UNKNOWN[u]).join(' or '))}.${missingQueues.length ? ' There may be more jobs.' : ''}</div>` : ''}`;
+}
+
 function m5OverviewCard({ health, usage, error }) {
   const online = health && health.ok === true;
   const healthLabel = online ? 'Online' : 'Unavailable';
@@ -1156,6 +1223,7 @@ module.exports = {
   m5RoutingCard,
   m5ModelsCard,
   m5SimpleModelsCard,
+  m5QueueCard,
   m5OverviewCard,
   m5UsageCard,
   huginTasksCard,

@@ -176,7 +176,26 @@
 .m5-model-chip.is-loaded::before { content: ''; display: inline-block; width: 0.4rem; height: 0.4rem; margin-right: 0.4rem; border-radius: 999px; background: var(--status-ok); vertical-align: 0.08rem; }
 .m5-muted { color: var(--text-muted); font-size: var(--text-sm); }
 
+/* ---- Known jobs -------------------------------------------------------- */
+.m5-jobs { margin: 0; padding: 0; list-style: none; }
+.m5-job {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) 9rem minmax(0, 2fr);
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+.m5-job-name { color: var(--text-bright); font-weight: 600; overflow-wrap: anywhere; }
+.m5-job.is-running .m5-job-name::before { content: ''; display: inline-block; width: 0.4rem; height: 0.4rem; margin-right: 0.4rem; border-radius: 999px; background: var(--status-ok); vertical-align: 0.08rem; }
+.m5-job-kind, .m5-job-facts { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.m5-job-facts { text-align: right; }
+.m5-queue-unknown strong { color: var(--status-warn); }
+
 @media (max-width: 720px) {
+  .m5-job { grid-template-columns: 1fr auto; row-gap: 0.1rem; }
+  .m5-job-facts { grid-column: 1 / -1; text-align: left; }
   .m5-essentials { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
   .m5-essential-value { font-size: 1.25rem; }
   .m5-essential-label { font-size: var(--text-xs); }
