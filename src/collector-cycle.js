@@ -110,7 +110,7 @@ const REMOTE_PROBE_SECTION_CONTRACT = Object.freeze([
   {
     name: 'network',
     expected: '/proc/net/dev header and interface counters',
-    validate: (section) => /Inter-\|Receive/.test(section)
+    validate: (section) => /Inter-\|\s*Receive/.test(section)
       && /\S+:\s+\d+(?:\s+\d+){7,}/.test(section),
   },
   {

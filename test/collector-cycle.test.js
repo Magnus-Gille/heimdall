@@ -193,6 +193,10 @@ describe('probe payload classification', () => {
     const badTimeMachine = validSections.split('---\n');
     badTimeMachine[5] = 'not-a-timestamp';
     assert.equal(classifyRemoteProbePayload(badTimeMachine.join('---\n'), payload, NOW).status, 'malformed');
+
+    // Real Linux /proc/net/dev has spaces between "Inter-|" and "Receive".
+    const spacedNetDev = validSections.replace('Inter-|Receive', 'Inter-|   Receive');
+    assert.equal(classifyRemoteProbePayload(spacedNetDev, payload, NOW).status, 'success');
   });
 
   it('requires the declared probe contract and deadline diagnostics', () => {
