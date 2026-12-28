@@ -129,7 +129,10 @@ function buildMachines(db, now, thresholds, opts = {}) {
 function fleetGridFragment(db, now, thresholds, opts = {}) {
   const excluded = new Set((Array.isArray(opts.excludeHostnames) ? opts.excludeHostnames : [])
     .map((hostname) => String(hostname).toLowerCase()));
-  const machines = buildMachines(db, now, thresholds, { baselineVersion: opts.baselineVersion })
+  const baseMachines = Array.isArray(opts.machines)
+    ? opts.machines
+    : buildMachines(db, now, thresholds, { baselineVersion: opts.baselineVersion });
+  const machines = baseMachines
     .filter((machine) => !excluded.has(String(machine.hostname).toLowerCase()));
   const visible = opts.exceptionsOnly
     ? machines.filter(isFleetException)

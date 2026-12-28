@@ -438,7 +438,7 @@ function overviewPage(gitVersion, deps = {}) {
       </div>`])}
       ${sectionHead('Fleet attention', '/fleet', 'View fleet')}
       <div hx-get="/api/overview/fleet" hx-trigger="every 30s" hx-swap="innerHTML">
-        ${fleetGridFragment(db, now, thresholds, { exceptionsOnly: true, excludeHostnames: ['m5'], baselineVersion: gitVersion })}
+        ${fleetGridFragment(db, now, thresholds, { machines, exceptionsOnly: true, excludeHostnames: ['m5'], baselineVersion: gitVersion })}
       </div>
       ${sectionHead('Service attention', '/services', 'View services')}
       <div hx-get="/api/services/grid?mode=exceptions" hx-trigger="every 60s" hx-swap="innerHTML">
