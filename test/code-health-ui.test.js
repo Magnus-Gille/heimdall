@@ -806,4 +806,19 @@ describe('code-health sprint markers and default resolveEvidenceRefs', () => {
       routeDb.close();
     }
   });
+
+  it('renders exactly one h1 on /code-health and demotes the collapsed evidence heading to h2', () => {
+    const view = buildCodeHealthView({
+      repoName: REPO,
+      days: 90,
+      objectiveHistory: historyFixture(),
+      subjective: emptySubjective(),
+      now: new Date(NOW),
+    });
+    const html = codeHealthPage('v1', view);
+    const h1Matches = html.match(/<h1\b[^>]*>.*?<\/h1>/g) || [];
+    assert.equal(h1Matches.length, 1, `expected 1 <h1>, got ${h1Matches.length}: ${h1Matches.join(', ')}`);
+    assert.match(h1Matches[0], /<h1 class="disp">sagascript<\/h1>/);
+    assert.match(html, /<header class="ch-page-head"><div><p class="ch-eyebrow">[^<]+<\/p><h2>SagaScript<\/h2>/);
+  });
 });
