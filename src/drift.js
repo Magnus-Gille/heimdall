@@ -243,12 +243,51 @@ function countCommitGap(svc, deployed, latest) {
   }
 }
 
+/**
+ * Fallback commit-gap counter via GitHub's read-only Compare API.
+ * Used when the collector cannot count locally (e.g. ProtectHome=read-only
+ * prevents `git fetch`, or rsync deploys omit `.git/`).
+ *
+ * GitHub's `compare/{base}...{head}` with base=deployed, head=latest reports:
+ *   ahead_by  = commits in latest not in deployed  (deployed is BEHIND)
+ *   behind_by = commits in deployed not in latest  (deployed is AHEAD)
+ */
+async function countCommitGapViaGitHub(svc, deployed, latest, fetchImpl = fetch) {
+  if (!svc || !svc.repo || !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(svc.repo)) return null;
+  if (!/^[0-9a-f]{7,40}$/i.test(deployed) || !/^[0-9a-f]{7,40}$/i.test(latest)) return null;
+  if (typeof fetchImpl !== 'function') return null;
+
+  const url = `https://api.github.com/repos/${svc.repo}/compare/${deployed}...${latest}`;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'heimdall-drift',
+  };
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetchImpl(url, { headers, signal: controller.signal });
+    if (!resp || !resp.ok) return null;
+    const data = await resp.json();
+    if (!data || !Number.isInteger(data.ahead_by) || data.ahead_by < 0) return null;
+    if (!Number.isInteger(data.behind_by) || data.behind_by < 0) return null;
+    return { ahead: data.behind_by, behind: data.ahead_by };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function collectServiceDrift(db, options = {}) {
   const services = Array.isArray(options.services) ? options.services : loadServiceRegistry();
   const fetchImpl = typeof options.fetch === 'function' ? options.fetch : fetch;
   const execSyncImpl = typeof options.execSync === 'function' ? options.execSync : execSync;
   const timestamp = new Date().toISOString();
   const results = [];
+  const gapCache = new Map();
 
   for (const svc of services) {
     let deployed = null;
@@ -381,8 +420,28 @@ async function collectServiceDrift(db, options = {}) {
     // and with "origin/main could not be fetched". Now the comparison returns an
     // explicit state; `commits_behind` is null or a NON-NEGATIVE count, and
     // callers gate alerting on the state (see src/drift-alerts.js).
+    let resolvedGap = null;
+    const bothShas = typeof deployed === 'string' && typeof latest === 'string'
+      && /^[0-9a-f]{7,40}$/i.test(deployed)
+      && /^[0-9a-f]{7,40}$/i.test(latest);
+    const samePrefix = bothShas && (
+      deployed.toLowerCase().startsWith(latest.toLowerCase()) ||
+      latest.toLowerCase().startsWith(deployed.toLowerCase())
+    );
+    if (bothShas && !samePrefix) {
+      const cacheKey = `${svc.repo || ''}:${deployed.toLowerCase()}:${latest.toLowerCase()}`;
+      if (gapCache.has(cacheKey)) {
+        resolvedGap = gapCache.get(cacheKey);
+      } else {
+        resolvedGap = countCommitGap(svc, deployed, latest);
+        if (resolvedGap === null) {
+          resolvedGap = await countCommitGapViaGitHub(svc, deployed, latest, fetchImpl);
+        }
+        gapCache.set(cacheKey, resolvedGap);
+      }
+    }
     const cmp = compareCommits(deployed, latest, {
-      count: (d, l) => countCommitGap(svc, d, l),
+      count: () => resolvedGap,
     });
     commitsBehind = cmp.commitsBehind;
     driftState = cmp.state;
@@ -509,6 +568,7 @@ module.exports = {
   collectServiceDrift,
   classifyHealthPayload,
   countCommitGap,
+  countCommitGapViaGitHub,
   getServiceRestartCount,
   getLastDeployTime,
   getTimerStatus,

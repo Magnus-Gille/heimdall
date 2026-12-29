@@ -123,3 +123,62 @@ describe('driftStateFromRow (persisted row → render/alert state)', () => {
     assert.strictEqual(driftStateFromRow({ deployed_commit: null, latest_commit: null }), 'unknown');
   });
 });
+
+describe('countCommitGapViaGitHub (read-only fallback when local .git is stale or absent)', () => {
+  const { countCommitGapViaGitHub } = require('../src/drift');
+
+  it('maps GitHub compare ahead_by/behind_by to deployed behind/ahead counts', async () => {
+    let seenUrl = null;
+    const fakeFetch = async (url) => {
+      seenUrl = url;
+      return {
+        ok: true,
+        json: async () => ({ ahead_by: 7, behind_by: 0 }),
+      };
+    };
+    const gap = await countCommitGapViaGitHub(
+      { repo: 'Magnus-Gille/grimnir' },
+      '6f6f276',
+      '0a36a7a',
+      fakeFetch
+    );
+    assert.strictEqual(seenUrl, 'https://api.github.com/repos/Magnus-Gille/grimnir/compare/6f6f276...0a36a7a');
+    assert.deepStrictEqual(gap, { behind: 7, ahead: 0 });
+  });
+
+  it('reports deployed-ahead when behind_by > 0 and ahead_by === 0', async () => {
+    const fakeFetch = async () => ({
+      ok: true,
+      json: async () => ({ ahead_by: 0, behind_by: 2 }),
+    });
+    const gap = await countCommitGapViaGitHub(
+      { repo: 'Magnus-Gille/brokkr' },
+      '48579e0',
+      'b2ec78d',
+      fakeFetch
+    );
+    assert.deepStrictEqual(gap, { behind: 0, ahead: 2 });
+  });
+
+  it('returns null on non-2xx, invalid inputs, or malformed payload', async () => {
+    assert.strictEqual(
+      await countCommitGapViaGitHub({ repo: 'bad repo' }, '6f6f276', '0a36a7a', async () => ({ ok: true })),
+      null
+    );
+    assert.strictEqual(
+      await countCommitGapViaGitHub({ repo: 'Magnus-Gille/grimnir' }, 'ok', '0a36a7a', async () => ({ ok: true })),
+      null
+    );
+    assert.strictEqual(
+      await countCommitGapViaGitHub({ repo: 'Magnus-Gille/grimnir' }, '6f6f276', '0a36a7a', async () => ({ ok: false, status: 404 })),
+      null
+    );
+    assert.strictEqual(
+      await countCommitGapViaGitHub({ repo: 'Magnus-Gille/grimnir' }, '6f6f276', '0a36a7a', async () => ({
+        ok: true,
+        json: async () => ({ ahead_by: -1, behind_by: 0 }),
+      })),
+      null
+    );
+  });
+});
