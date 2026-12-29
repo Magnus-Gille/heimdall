@@ -71,6 +71,7 @@ MODEL_SERVER_COMMS = frozenset({
 })
 
 MANAGED_MODEL_PROXY_UNITS = (
+    "gille",
     "gille-inference",
     "llama-swap",
     "model-proxy",
