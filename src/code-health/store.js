@@ -317,8 +317,9 @@ function historyFingerprint(db, repoOwner, repoName, asOf) {
   const gap = db.prepare(`SELECT COUNT(*) AS n, MAX(collected_at) AS max_at
     FROM code_health_objective_gaps
     WHERE repo_owner = ? AND repo_name = ? AND expires_at > ?`).get(repoOwner, repoName, asOf);
-  const minuteBucket = Math.floor(Date.parse(asOf) / 60000);
-  return `${snap.n}|${snap.max_at || ''}|${snap.max_id || ''}|${gap.n}|${gap.max_at || ''}|${minuteBucket}`;
+  // 10-minute freshness bucket (caps are 48h); any new snapshot or gap still invalidates immediately via count/max_at/max_id.
+  const tenMinBucket = Math.floor(Date.parse(asOf) / 600000);
+  return `${snap.n}|${snap.max_at || ''}|${snap.max_id || ''}|${gap.n}|${gap.max_at || ''}|${tenMinBucket}`;
 }
 
 function currentStatus(contract, schema, snapshot, metricName, asOf) {
