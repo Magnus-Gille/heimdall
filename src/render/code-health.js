@@ -123,7 +123,33 @@ function ciExcludedLabel(summary) {
   return summary.excluded.length ? `excluded: ${summary.excluded.join(', ')}` : 'excluded: none';
 }
 
-function evidenceRows(metricName, payload) {
+const CORE_METRIC_IDS = new Set(METRICS.map((metric) => metric.id));
+
+function metricsForSlots(slots) {
+  const list = [...METRICS];
+  const seen = new Set(CORE_METRIC_IDS);
+  for (const slot of slots) {
+    if (!slot || typeof slot.metric !== 'string' || seen.has(slot.metric)) continue;
+    seen.add(slot.metric);
+    list.push({
+      id: slot.metric,
+      label: typeof slot.label === 'string' && slot.label.trim() ? slot.label.trim().slice(0, 64) : slot.metric,
+      shortLabel: typeof slot.short_label === 'string' && slot.short_label.trim() ? slot.short_label.trim().slice(0, 16) : null,
+      unit: typeof slot.unit === 'string' && slot.unit.trim() ? slot.unit.trim().slice(0, 24) : (slot.latest?.unit || 'units'),
+      help: typeof slot.help === 'string' && slot.help.trim() ? slot.help.trim().slice(0, 200) : 'Repository-specific registered metric.',
+      direction: slot.direction || 'neutral',
+      custom: true,
+    });
+  }
+  return list;
+}
+
+function formatDetailLabel(key) {
+  const words = String(key).replace(/_/g, ' ').trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : 'Detail';
+}
+
+function evidenceRows(metricName, payload, metric) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
   const rows = [];
   const add = (label, value) => {
@@ -159,11 +185,27 @@ function evidenceRows(metricName, payload) {
     add('Eligible releases', payload.eligible_releases);
     add('Survey', payload.survey_complete === true ? 'Complete' : 'Incomplete');
     add('Cohort', payload.cohort_policy);
+  } else if (metric?.custom && Number.isFinite(payload.value)) {
+    add('Value', payload.value);
+    if (Number.isFinite(payload.denominator)) add('Denominator', payload.denominator);
+    if (Number.isFinite(payload.baseline)) {
+      add('Baseline', payload.baseline);
+      const diff = Number((payload.value - payload.baseline).toFixed(3));
+      add('Delta vs baseline', `${diff > 0 ? '+' : ''}${diff}`);
+    }
+    if (Number.isFinite(payload.threshold)) add('Threshold', payload.threshold);
+    if (payload.details && typeof payload.details === 'object' && !Array.isArray(payload.details)) {
+      for (const [k, v] of Object.entries(payload.details)) {
+        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+          add(formatDetailLabel(k), v);
+        }
+      }
+    }
   }
   return rows;
 }
 
-function metricDisplay(metricName, point) {
+function metricDisplay(metricName, point, metric) {
   const payload = point && point.payload;
   if (!payload || typeof payload !== 'object') return null;
   if (metricName === 'complex_functions') return `${payload.above_threshold_functions} above threshold / ${payload.eligible_functions} eligible`;
@@ -184,10 +226,28 @@ function metricDisplay(metricName, point) {
     if (payload.survey_complete !== true) return null;
     return `${Array.isArray(payload.regressions) ? payload.regressions.length : 0} confirmed`;
   }
+  if (metric?.custom && Number.isFinite(payload.value)) {
+    const unit = point.unit || metric.unit || '';
+    const unitText = unit === '%' || unit === 'percent' ? '%' : (unit ? ` ${unit}` : '');
+    if (Number.isFinite(payload.denominator) && payload.denominator > 0) {
+      return `${payload.value} / ${payload.denominator}${unitText}`;
+    }
+    if (Number.isFinite(payload.baseline)) {
+      const diff = Number((payload.value - payload.baseline).toFixed(3));
+      const sign = diff > 0 ? '+' : '';
+      return `${payload.value}${unitText} · baseline ${payload.baseline} (${sign}${diff})`;
+    }
+    if (Number.isFinite(payload.threshold)) {
+      return `${payload.value}${unitText} · threshold ${payload.threshold}`;
+    }
+    return `${payload.value}${unitText}`;
+  }
   return null;
 }
 
-function metricNumeric(metricName, point) {
+const COMPACT_SCOPE_UNITS = new Set(['s', 'ms', 'min', 'MB', 'GB', 'KB']);
+
+function metricNumeric(metricName, point, metric) {
   const payload = point && point.payload;
   if (!payload || typeof payload !== 'object') return null;
   if (metricName === 'complex_functions' && Number.isFinite(payload.above_threshold_functions)) {
@@ -208,6 +268,18 @@ function metricNumeric(metricName, point) {
   }
   if (metricName === 'confirmed_regressions' && payload.survey_complete === true && Array.isArray(payload.regressions)) {
     return { value: payload.regressions.length, unit: '', lowerIsBetter: true };
+  }
+  if (metric?.custom && Number.isFinite(payload.value)) {
+    const rawUnit = String(point.unit || metric.unit || '').trim();
+    const lowerIsBetter = metric.direction === 'lower_is_better' ? true
+      : metric.direction === 'higher_is_better' ? false : null;
+    if (rawUnit === '%' || rawUnit === 'percent') {
+      return { value: Number(payload.value.toFixed(1)), unit: '%', min: 0, max: 100, lowerIsBetter };
+    }
+    if (COMPACT_SCOPE_UNITS.has(rawUnit)) {
+      return { value: Number.isInteger(payload.value) ? payload.value : Number(payload.value.toFixed(1)), unit: rawUnit, lowerIsBetter };
+    }
+    return { value: Number.isInteger(payload.value) ? payload.value : Number(payload.value.toFixed(2)), unit: '', lowerIsBetter };
   }
   return null;
 }
@@ -235,14 +307,14 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
   const points = Array.isArray(slot.points) ? slot.points : [];
   const latest = slot.latest || null;
   const status = pointStatus(latest);
-  const latestValue = status.status === 'measured' ? metricDisplay(metric.id, latest) : null;
+  const latestValue = status.status === 'measured' ? metricDisplay(metric.id, latest, metric) : null;
   const baseline = compatibleBaseline(points, latest);
   const sprint = sprintMarkers.find((marker) => marker && marker.slot_ref === slot.slot_ref
     && marker.series_key && marker.series_key === latest?.series_key) || null;
   const scope = typeof slot.scope === 'string' && slot.scope ? slot.scope : 'repository';
   const history = points.filter((point) => point && point.kind === 'snapshot' && !point.superseded)
     .slice(-MAX_HISTORY_POINTS)
-    .map((point) => ({ at: compactTime(point.observed_at), status: point.current_status || point.status, value: metricDisplay(metric.id, point), revision: shortRevision(point.commit) }))
+    .map((point) => ({ at: compactTime(point.observed_at), status: point.current_status || point.status, value: metricDisplay(metric.id, point, metric), revision: shortRevision(point.commit) }))
     .filter((point) => point.at);
   let prevSeriesKey = null;
   let segmentIndex = 0;
@@ -252,7 +324,7 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
       || String(a.collected_at || '').localeCompare(String(b.collected_at || '')))
     .slice(-MAX_SERIES_POINTS)
     .map((point) => {
-      const num = metricNumeric(metric.id, point);
+      const num = metricNumeric(metric.id, point, metric);
       const at = compactTime(point.observed_at);
       if (!num || !at) return null;
       if (prevSeriesKey && point.series_key && point.series_key !== prevSeriesKey) {
@@ -266,7 +338,7 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
         min: num.min ?? null,
         max: num.max ?? null,
         lowerIsBetter: num.lowerIsBetter,
-        display: metricDisplay(metric.id, point),
+        display: metricDisplay(metric.id, point, metric),
         revision: shortRevision(point.commit),
         segment: segmentIndex,
         graphStatus: metric.id === 'unused_candidates' ? (point.payload?.graph_status ?? null) : null,
@@ -295,10 +367,10 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
     configVersion: shortDigest(latest?.config_digest),
     scopeDigest: shortDigest(latest?.scope_digest),
     featureRefCount: Array.isArray(latest?.feature_refs) ? latest.feature_refs.length : 0,
-    evidence: latestValue ? evidenceRows(metric.id, latest.payload) : [],
-    baseline: baseline ? { at: compactTime(baseline.observed_at), value: metricDisplay(metric.id, baseline), revision: shortRevision(baseline.commit) } : null,
+    evidence: latestValue ? evidenceRows(metric.id, latest.payload, metric) : [],
+    baseline: baseline ? { at: compactTime(baseline.observed_at), value: metricDisplay(metric.id, baseline, metric), revision: shortRevision(baseline.commit) } : null,
     baselineNote: baseline ? null : (latestValue ? 'One retained point or no compatible series baseline.' : 'No compatible baseline is available.'),
-    sprint: sprint ? { label: String(sprint.label || 'Sprint marker').slice(0, 80), at: compactTime(sprint.at), value: metricDisplay(metric.id, sprint.point) } : null,
+    sprint: sprint ? { label: String(sprint.label || 'Sprint marker').slice(0, 80), at: compactTime(sprint.at), value: metricDisplay(metric.id, sprint.point, metric) } : null,
     sprintNote: sprint ? null : 'No sprint marker supplied.',
     history,
     series,
@@ -449,18 +521,25 @@ function buildCodeHealthView({
   const selectedCohort = cohort === 'all' || cohortOptions.includes(cohort) ? cohort : 'all';
   const nowDate = now instanceof Date ? now : new Date(now);
   const asOf = compactTime(objectiveHistory.as_of) || compactTime(nowDate.toISOString()) || new Date().toISOString();
-  const sectionsOf = (from) => METRICS.map((metric) => ({
-    id: metric.id,
-    label: metric.label,
-    unit: metric.unit,
-    help: metric.help,
-    slots: from.filter((slot) => slot.metric === metric.id)
-      .slice(0, 40)
-      .map((slot) => normalizeObjectiveSlot(slot, metric, asOf, Array.isArray(sprintMarkers) ? sprintMarkers : [])),
-  }));
+  const allMetrics = metricsForSlots(slots);
+  const sectionsOf = (from, { dropEmptyCustom = false } = {}) => allMetrics
+    .map((metric) => ({
+      id: metric.id,
+      label: metric.label,
+      ...(metric.shortLabel ? { shortLabel: metric.shortLabel } : {}),
+      unit: metric.unit,
+      help: metric.help,
+      ...(metric.custom ? { custom: true, direction: metric.direction } : {}),
+      slots: from.filter((slot) => slot.metric === metric.id)
+        .slice(0, 40)
+        .map((slot) => normalizeObjectiveSlot(slot, metric, asOf, Array.isArray(sprintMarkers) ? sprintMarkers : [])),
+    }))
+    .filter((section) => !dropEmptyCustom || !section.custom || section.slots.length > 0);
   // The scopes need every area, to offer the others when one is selected.
   const everySection = sectionsOf(slots);
-  const sections = selectedModule === 'all' ? everySection : sectionsOf(slots.filter((slot) => (slot.scope || 'repository') === selectedModule));
+  const sections = selectedModule === 'all'
+    ? everySection
+    : sectionsOf(slots.filter((slot) => (slot.scope || 'repository') === selectedModule), { dropEmptyCustom: true });
   const retentionMonths = Number.isSafeInteger(objectiveHistory.retention_months) && objectiveHistory.retention_months > 0
     ? objectiveHistory.retention_months : 6;
   const olderEvidenceMayBeAbsent = days === 365 && retentionMonths < 12;
@@ -549,9 +628,10 @@ function pair(label, value) {
   return `<div class="ch-pair"><dt>${esc(label)}</dt><dd>${value == null || value === '' ? '—' : esc(value)}</dd></div>`;
 }
 
-function metricAccentClass(metricId) {
+function metricAccentClass(metricId, metric) {
   if (metricId === 'coverage' || metricId === 'ci_first_attempt') return 'is-green';
   if (metricId === 'confirmed_regressions') return 'is-red';
+  if (metric?.custom && metric.direction === 'higher_is_better') return 'is-green';
   return 'is-amber';
 }
 
@@ -634,9 +714,9 @@ function renderTrendChart(metric, slot) {
   const delta = Number((last.value - first.value).toFixed(1));
   const deltaSign = delta > 0 ? '+' : '';
   // An unqualified dead-code graph cannot headline an improvement trend (contract), so the change stays neutral.
-  const deltaCls = delta === 0 || last.graphStatus === 'unqualified' ? 'is-flat'
+  const deltaCls = delta === 0 || last.graphStatus === 'unqualified' || last.lowerIsBetter == null ? 'is-flat'
     : ((last.lowerIsBetter ? delta < 0 : delta > 0) ? 'is-ok' : 'is-warn');
-  const accent = metricAccentClass(metric.id);
+  const accent = metricAccentClass(metric.id, metric);
 
   return `<div class="ch-chart-box ${accent}">
     <div class="ch-chart-head">
