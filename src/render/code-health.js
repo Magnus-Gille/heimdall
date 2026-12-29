@@ -25,6 +25,7 @@ const REPO_LABELS = Object.freeze({
   'munin-memory': 'Munin memory',
   tokenatlas: 'TokenAtlas',
   heimdall: 'Heimdall',
+  grimnir: 'Grimnir',
 });
 const REPO_KEYS = Object.freeze({
   sagascript: 'SAGA',
@@ -32,6 +33,7 @@ const REPO_KEYS = Object.freeze({
   'munin-memory': 'MUNIN',
   tokenatlas: 'TOKEN',
   heimdall: 'HEIM',
+  grimnir: 'GRIM',
 });
 const STATUS_LABELS = Object.freeze({
   measured: 'Measured',
