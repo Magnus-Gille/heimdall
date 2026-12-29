@@ -34,14 +34,14 @@ describe('inference plugin registry', () => {
 });
 
 describe('inference plugin — descriptor & snapshot', () => {
-  it('builds the M5 descriptor with only the three first-principles panels', () => {
+  it('builds the M5 descriptor with the four focused operator panels', () => {
     const d = buildM5Descriptor({ gatewayUrl: 'http://m5.local:8080/', status: 'pass' });
     assert.equal(d.kind, 'inference');
     assert.equal(d.service.name, 'm5-gateway');
     assert.equal(d.service.instance_id, 'm5');
     assert.equal(d.status, 'pass');
-    assert.equal(d.panels.length, 3);
-    assert.deepEqual(d.panels.map((p) => p.view), ['overview', 'queue', 'models']);
+    assert.equal(d.panels.length, 4);
+    assert.deepEqual(d.panels.map((p) => p.view), ['overview', 'host-memory', 'queue', 'models']);
     assert.ok(d.panels.every((p) => p.plugin === 'inference' && typeof p.view === 'string'));
     // trailing slash on the base must not double up in the link
     assert.equal(d.links.ledger, 'http://m5.local:8080/ledger');
@@ -59,7 +59,7 @@ describe('inference plugin — descriptor & snapshot', () => {
     assert.equal(snap.status, 'pass');
     assert.equal(snap.reachable, true);
     assert.equal(snap.source, 'plugin');
-    assert.equal(snap.descriptor.panels.length, 3);
+    assert.equal(snap.descriptor.panels.length, 4);
   });
 
   it('m5Snapshot reports unreachable / null status before any metric exists', () => {
@@ -84,6 +84,109 @@ describe('inference plugin — descriptor & snapshot', () => {
 
 describe('inference plugin — minimal operator view', () => {
   const panel = (view) => M5_PANELS.find((p) => p.view === view);
+
+  it('host-memory: renders CPU, RAM, CMA, GPU GTT, and zero OOM kills from latest fleet push', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:30.000Z',
+      cpu_pct: 42.5,
+      load_1: 3.12,
+      load_5: 2.45,
+      load_15: 1.98,
+      temp_cpu_c: 61.3,
+      ram_total_mb: 131072,
+      ram_used_mb: 40960,
+      ram_used_pct: 31.3,
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 33120329728,
+        gpu_mem_total_bytes: 107374182400,
+        mem_available_bytes: 90 * (1024 ** 3),
+        cma_free_bytes: 512 * (1024 ** 2),
+        oom_kill_count: 0,
+      }),
+    };
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: (_db, host) => (host === 'm5' ? row : null),
+      now,
+    });
+    assert.ok(html.includes('Host memory &amp; GPU'));
+    assert.ok(html.includes('Live · just now'));
+    assert.ok(html.includes('42.5%'));
+    assert.ok(html.includes('load 3.12 · 2.45 · 1.98 · 61.3°C'));
+    assert.ok(html.includes('40.0 GiB / 128.0 GiB'));
+    assert.ok(html.includes('90.0 GiB available'));
+    assert.ok(html.includes('CMA 0.5 GiB free'));
+    assert.ok(html.includes('30.8 GiB / 100.0 GiB'));
+    assert.ok(html.includes('30.8% allocated'));
+    assert.ok(html.includes('aria-label="GPU GTT memory usage"'));
+    assert.ok(html.includes('No OOM kills since boot'));
+    assert.ok(!html.includes('is-oom-crit'));
+  });
+
+  it('host-memory: highlights non-zero OOM kills and marks stale pushes', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:55:00.000Z', // 5m ago -> stale
+      cpu_pct: 88,
+      ram_total_mb: 131072,
+      ram_used_mb: 120000,
+      ram_used_pct: 91.6,
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 95 * (1024 ** 3),
+        gpu_mem_total_bytes: 100 * (1024 ** 3),
+        oom_kill_count: 3,
+      }),
+    };
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('Stale · 5m ago'));
+    assert.ok(html.includes('is-oom-crit'));
+    assert.ok(html.includes('▲ 3'));
+    assert.ok(html.includes('3 OOM kills since boot'));
+    assert.ok(html.includes('m5-mem-fill is-crit'));
+  });
+
+  it('host-memory: shows honest missing-agent state when GPU/OOM fields are absent or extra is malformed', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:45.000Z',
+      cpu_pct: 12.0,
+      ram_total_mb: 131072,
+      ram_used_mb: 32768,
+      ram_used_pct: 25.0,
+      extra: '{not-json',
+    };
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('12.0%'));
+    assert.ok(html.includes('32.0 GiB / 128.0 GiB'));
+    assert.ok(html.includes('Not reported yet — update M5 fleet agent'));
+    assert.ok(html.includes('Extended GPU/OOM counters are not present'));
+  });
+
+  it('host-memory: shows honest empty state when no fleet push exists yet', async () => {
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => null,
+    });
+    assert.ok(html.includes('No telemetry'));
+    assert.ok(html.includes('No fleet metrics received yet'));
+    assert.ok(html.includes('m5'));
+  });
 
   it('overview: shows live state and the three basic usage answers', async () => {
     const m5 = fakeM5({

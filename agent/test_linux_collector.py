@@ -168,6 +168,143 @@ class TestAcpitzIsLastResort:
         assert _resolve_cpu_temp(str(tmp_path / "none"), str(tmp_path / "hw")) == 50.0
 
 
+class TestGpuGttMemory:
+    def _write_card(self, root, name, used=None, total=None, unreadable_used=False):
+        device = root / name / "device"
+        device.mkdir(parents=True, exist_ok=True)
+        if used is not None:
+            p = device / "mem_info_gtt_used"
+            p.write_text(f"{used}\n")
+            if unreadable_used:
+                os.chmod(p, 0o000)
+        if total is not None:
+            (device / "mem_info_gtt_total").write_text(f"{total}\n")
+
+    def test_reads_first_valid_card_gtt_memory(self, tmp_path):
+        from collectors.linux import _read_gpu_gtt_memory
+        self._write_card(tmp_path, "card0", used=33120329728, total=107374182400)
+        assert _read_gpu_gtt_memory(str(tmp_path)) == {
+            "gpu_mem_used_bytes": 33120329728,
+            "gpu_mem_total_bytes": 107374182400,
+        }
+
+    def test_ignores_non_card_entries_and_connector_dirs(self, tmp_path):
+        from collectors.linux import _read_gpu_gtt_memory
+        self._write_card(tmp_path, "card0-DP-1", used=1, total=2)
+        self._write_card(tmp_path, "renderD128", used=3, total=4)
+        self._write_card(tmp_path, "card1", used=1024, total=4096)
+        assert _read_gpu_gtt_memory(str(tmp_path)) == {
+            "gpu_mem_used_bytes": 1024,
+            "gpu_mem_total_bytes": 4096,
+        }
+
+    def test_skips_incomplete_malformed_or_zero_total_cards(self, tmp_path):
+        from collectors.linux import _read_gpu_gtt_memory
+        self._write_card(tmp_path, "card0", used=512)  # missing total
+        self._write_card(tmp_path, "card1", used="oops", total=4096)
+        self._write_card(tmp_path, "card2", used=0, total=0)
+        self._write_card(tmp_path, "card3", used=2048, total=8192)
+        assert _read_gpu_gtt_memory(str(tmp_path)) == {
+            "gpu_mem_used_bytes": 2048,
+            "gpu_mem_total_bytes": 8192,
+        }
+
+    def test_skips_unreadable_file_and_returns_none_when_no_valid_card(self, tmp_path):
+        from collectors.linux import _read_gpu_gtt_memory
+        self._write_card(tmp_path, "card0", used=1024, total=2048, unreadable_used=True)
+        try:
+            assert _read_gpu_gtt_memory(str(tmp_path)) is None
+        finally:
+            os.chmod(tmp_path / "card0" / "device" / "mem_info_gtt_used", 0o600)
+
+    def test_missing_drm_root_returns_none(self, tmp_path):
+        from collectors.linux import _read_gpu_gtt_memory
+        assert _read_gpu_gtt_memory(str(tmp_path / "no-drm")) is None
+
+
+class TestProcMeminfo:
+    def test_parses_mem_available_and_cma_free_to_bytes(self, tmp_path):
+        from collectors.linux import _read_proc_meminfo
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text(
+            "MemTotal:       131072000 kB\n"
+            "MemAvailable:    90000000 kB\n"
+            "CmaFree:           512000 kB\n"
+        )
+        assert _read_proc_meminfo(str(meminfo)) == {
+            "mem_available_bytes": 90000000 * 1024,
+            "cma_free_bytes": 512000 * 1024,
+        }
+
+    def test_omits_absent_or_invalid_fields(self, tmp_path):
+        from collectors.linux import _read_proc_meminfo
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text(
+            "MemAvailable:    65536 kB\n"
+            "CmaFree:          bad kB\n"
+        )
+        assert _read_proc_meminfo(str(meminfo)) == {
+            "mem_available_bytes": 65536 * 1024,
+        }
+
+    def test_ignores_negative_values_and_missing_file(self, tmp_path):
+        from collectors.linux import _read_proc_meminfo
+        assert _read_proc_meminfo(str(tmp_path / "missing")) == {}
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text("MemAvailable: -1 kB\nCmaFree: -5 kB\n")
+        assert _read_proc_meminfo(str(meminfo)) == {}
+
+
+class TestOomKillCount:
+    def test_reads_zero_and_positive_oom_kill_counts(self, tmp_path):
+        from collectors.linux import _read_oom_kill_count
+        vmstat = tmp_path / "vmstat"
+        vmstat.write_text("nr_free_pages 123\noom_kill 0\n")
+        assert _read_oom_kill_count(str(vmstat)) == 0
+        vmstat.write_text("oom_kill_total 99\noom_kill 3\n")
+        assert _read_oom_kill_count(str(vmstat)) == 3
+
+    def test_missing_malformed_or_negative_returns_none(self, tmp_path):
+        from collectors.linux import _read_oom_kill_count
+        assert _read_oom_kill_count(str(tmp_path / "missing")) is None
+        vmstat = tmp_path / "vmstat"
+        vmstat.write_text("oom_kill notanint\n")
+        assert _read_oom_kill_count(str(vmstat)) is None
+        vmstat.write_text("oom_kill -2\n")
+        assert _read_oom_kill_count(str(vmstat)) is None
+        vmstat.write_text("nr_free_pages 10\n")
+        assert _read_oom_kill_count(str(vmstat)) is None
+
+
+class TestCollectMemoryExtras:
+    def test_combines_present_fields_and_omits_absent(self, tmp_path):
+        from collectors.linux import _collect_memory_extras
+        drm = tmp_path / "drm"
+        dev = drm / "card0" / "device"
+        dev.mkdir(parents=True)
+        (dev / "mem_info_gtt_used").write_text("33120329728\n")
+        (dev / "mem_info_gtt_total").write_text("107374182400\n")
+
+        meminfo = tmp_path / "meminfo"
+        meminfo.write_text("MemAvailable: 1024 kB\nCmaFree: 256 kB\n")
+
+        vmstat = tmp_path / "vmstat"
+        vmstat.write_text("oom_kill 2\n")
+
+        assert _collect_memory_extras(str(drm), str(meminfo), str(vmstat)) == {
+            "gpu_mem_used_bytes": 33120329728,
+            "gpu_mem_total_bytes": 107374182400,
+            "mem_available_bytes": 1024 * 1024,
+            "cma_free_bytes": 256 * 1024,
+            "oom_kill_count": 2,
+        }
+        assert _collect_memory_extras(
+            str(tmp_path / "no-drm"),
+            str(tmp_path / "no-meminfo"),
+            str(tmp_path / "no-vmstat"),
+        ) == {}
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 

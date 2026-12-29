@@ -145,6 +145,19 @@ describe('validate.validatePushPayload', () => {
     assert.deepEqual(r.value.extra, { temp_gpu_c: 51, gpu_pct: 22 });
   });
 
+  it('preserves M5 GPU GTT, meminfo, and OOM-kill counters in extra', () => {
+    const extra = {
+      gpu_mem_used_bytes: 33120329728,
+      gpu_mem_total_bytes: 107374182400,
+      mem_available_bytes: 92160000000,
+      cma_free_bytes: 524288000,
+      oom_kill_count: 0,
+    };
+    const r = validatePushPayload({ hostname: 'm5', extra });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.value.extra, extra);
+  });
+
   it('bounds disk count, mount length, and disk percentages', () => {
     const disk = Array.from({ length: 40 }, (_, i) => ({
       mount: `/${'x'.repeat(250)}-${i}`,
@@ -236,6 +249,30 @@ describe('ingest.handlePush (integration)', () => {
 
     // sparkline series
     assert.deepEqual(getFleetMetricSeries(db, 'control-node', 'cpu_pct', 10), [6]);
+    db.close();
+  });
+
+  it('persists M5 GPU GTT, meminfo, and OOM-kill counters in fleet_metrics.extra', () => {
+    const db = tmpDb();
+    const extra = {
+      gpu_mem_used_bytes: 33120329728,
+      gpu_mem_total_bytes: 107374182400,
+      mem_available_bytes: 92160000000,
+      cma_free_bytes: 524288000,
+      oom_kill_count: 2,
+    };
+    const body = {
+      hostname: 'm5', os: 'linux', platform: 'linux', ts: ago(0),
+      cpu_pct: 42.5, ram_total_mb: 131072, ram_used_mb: 40960, ram_used_pct: 31.3,
+      load_1: 3.1, load_5: 2.5, load_15: 2.0, temp_cpu_c: 64.2,
+      extra,
+    };
+    const r = handlePush(db, { ...TEST_FLEET_AUTH, body, sourceIp: '192.0.2.50', now: NOW });
+    assert.equal(r.status, 200);
+    const latest = getLatestFleetMetric(db, 'm5');
+    assert.equal(latest.cpu_pct, 42.5);
+    assert.equal(latest.temp_cpu_c, 64.2);
+    assert.deepEqual(JSON.parse(latest.extra), extra);
     db.close();
   });
 

@@ -30,7 +30,8 @@
 const M5 = require('../m5');
 const HTML = require('../html');
 const DB = require('../db');
-const { esc } = require('../render/util');
+const { DEFAULTS: LIVENESS_DEFAULTS } = require('../fleet/liveness');
+const { esc, formatAge } = require('../render/util');
 const { SCHEMA_ID } = require('../contract/schema');
 
 const PLUGIN_CSS = '/css/inference.css';
@@ -39,10 +40,11 @@ const GATEWAY_DEFAULT = process.env.HOMESERVER_GATEWAY_URL || 'http://127.0.0.1:
 /**
  * The M5 panel set — order, labels, refresh cadence and full-width flags carry
  * over from the retired v1 `/m5` page. `view` selects the renderer; `source`
- * documents the gateway endpoint each panel reads.
+ * documents the gateway endpoint (or table) each panel reads.
  */
 const M5_PANELS = [
   { id: 'm5-overview', view: 'overview', label: 'M5 usage', source: '/ops/summary', refresh: 60, fullWidth: true },
+  { id: 'm5-host-memory', view: 'host-memory', label: 'Host memory & GPU', source: 'fleet_metrics', refresh: 30, fullWidth: true },
   { id: 'm5-queue', view: 'queue', label: 'Jobs', source: '/ops/queue', refresh: 60, fullWidth: true },
   { id: 'm5-models', view: 'models', label: 'Models', source: '/models', refresh: 60, fullWidth: true },
 ];
@@ -125,12 +127,61 @@ function viewOf(panel) {
   return null;
 }
 
+function parseFleetExtra(raw) {
+  if (raw == null) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function finiteOrNull(value, { min = -Infinity } = {}) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min ? value : null;
+}
+
+function buildHostMemorySnapshot(host, row, now = Date.now()) {
+  if (!row || typeof row !== 'object') {
+    return { host, hasPush: false };
+  }
+  const extra = parseFleetExtra(row.extra);
+  const receivedAt = row.received_at || row.timestamp || null;
+  const receivedMs = receivedAt ? Date.parse(receivedAt) : NaN;
+  const ageS = Number.isFinite(receivedMs) ? Math.max(0, (now - receivedMs) / 1000) : null;
+  const gpuUsed = finiteOrNull(extra.gpu_mem_used_bytes, { min: 0 });
+  const gpuTotal = finiteOrNull(extra.gpu_mem_total_bytes, { min: 1 });
+  const oomRaw = finiteOrNull(extra.oom_kill_count, { min: 0 });
+  return {
+    host,
+    hasPush: true,
+    receivedAt,
+    stale: ageS != null ? ageS >= LIVENESS_DEFAULTS.staleAfterS : true,
+    ageLabel: receivedAt && Number.isFinite(receivedMs) ? formatAge(receivedAt, now) : 'unknown age',
+    cpu_pct: finiteOrNull(row.cpu_pct, { min: 0 }),
+    load_1: finiteOrNull(row.load_1, { min: 0 }),
+    load_5: finiteOrNull(row.load_5, { min: 0 }),
+    load_15: finiteOrNull(row.load_15, { min: 0 }),
+    temp_cpu_c: finiteOrNull(row.temp_cpu_c),
+    ram_total_mb: finiteOrNull(row.ram_total_mb, { min: 1 }),
+    ram_used_mb: finiteOrNull(row.ram_used_mb, { min: 0 }),
+    ram_used_pct: finiteOrNull(row.ram_used_pct, { min: 0 }),
+    mem_available_bytes: finiteOrNull(extra.mem_available_bytes, { min: 0 }),
+    cma_free_bytes: finiteOrNull(extra.cma_free_bytes, { min: 0 }),
+    gpu_mem_used_bytes: gpuUsed,
+    gpu_mem_total_bytes: gpuTotal,
+    oom_kill_count: oomRaw != null ? Math.floor(oomRaw) : null,
+  };
+}
+
 /**
  * Render one inference panel to an HTML fragment string. Mirrors the v1
  * `/api/card/m5-*` route bodies exactly, reusing the same data + render funcs.
  *
  * @param {object} panel  a normalized descriptor panel ({ id, view, ... })
- * @param {object} deps   { db, descriptor, m5, html, env, fs, getLatestMetrics, getLastCollectionTime }
+ * @param {object} deps   { db, descriptor, m5, html, env, fs, getLatestMetrics, getLastCollectionTime, getLatestFleetMetric, now }
  * @returns {Promise<string>}
  */
 async function renderPanel(panel, deps = {}) {
@@ -142,6 +193,8 @@ async function renderPanel(panel, deps = {}) {
   const fsMod = deps.fs || require('fs');
   const getLatest = deps.getLatestMetrics || DB.getLatestMetrics;
   const getLastCollection = deps.getLastCollectionTime || DB.getLastCollectionTime;
+  const getLatestFleet = deps.getLatestFleetMetric || DB.getLatestFleetMetric;
+  const now = deps.now != null ? deps.now : Date.now();
 
   const view = viewOf(panel);
   // SECURITY: the gateway fetches below carry the M5 bearer token (HOMESERVER_GATEWAY_API_KEY),
@@ -162,6 +215,15 @@ async function renderPanel(panel, deps = {}) {
         usage: operations.summary || null,
         error: operations.error || null,
       });
+    }
+
+    case 'host-memory': {
+      const host = instanceIdOf(descriptor);
+      let row = null;
+      try {
+        row = db ? getLatestFleet(db, host) : null;
+      } catch { /* render empty state */ }
+      return html.m5HostMemoryCard(buildHostMemorySnapshot(host, row, now));
     }
 
     case 'queue': {

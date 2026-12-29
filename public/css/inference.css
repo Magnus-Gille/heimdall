@@ -200,7 +200,91 @@
 .m5-job-facts { text-align: right; }
 .m5-queue-unknown strong { color: var(--status-warn); }
 
+/* ---- Host memory & GPU (fleet_metrics) --------------------------------- */
+.m5-host-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.m5-host-head h3 { margin: 0; }
+.m5-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 0.2rem 0.55rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.m5-host-pill.is-ok { border-color: var(--status-ok); background: var(--status-ok-bg); color: var(--status-ok); }
+.m5-host-pill.is-warn { border-color: var(--status-warn); background: var(--status-warn-bg); color: var(--status-warn); }
+.m5-host-pill.is-stale { border-color: var(--border-strong); color: var(--text-muted); }
+.m5-host-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.m5-host-metric {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-overlay);
+  padding: var(--space-3);
+  min-width: 0;
+}
+.m5-host-metric.is-oom-crit {
+  border-color: var(--status-crit);
+  background: var(--status-crit-bg);
+}
+.m5-host-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.m5-host-value {
+  margin-top: 0.25rem;
+  color: var(--text-bright);
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+.m5-host-value.is-ok { color: var(--status-ok); }
+.m5-host-value.is-crit { color: var(--status-crit); }
+.m5-host-meta {
+  margin-top: 0.35rem;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.m5-mem-track {
+  margin-top: 0.45rem;
+  height: 0.38rem;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--track);
+}
+.m5-mem-fill {
+  display: block;
+  height: 100%;
+  background: var(--status-ok);
+}
+.m5-mem-fill.is-warn { background: var(--status-warn); }
+.m5-mem-fill.is-crit { background: var(--status-crit); }
+.m5-mem-fill.is-stale { background: var(--status-stale); }
+.m5-host-missing { margin-top: var(--space-3); }
+
 @media (max-width: 720px) {
+  .m5-host-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .m5-job { grid-template-columns: 1fr auto; row-gap: 0.1rem; }
   .m5-job-facts { grid-column: 1 / -1; text-align: left; }
   .m5-essentials { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }

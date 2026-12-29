@@ -37,6 +37,18 @@ _DT_MODEL_PATHS = [
     "/sys/firmware/devicetree/base/model",
 ]
 
+# Configurable roots/paths for GPU GTT, meminfo, and vmstat so unit tests can
+# run against fixture files on non-Linux hosts.
+DEFAULT_DRM_SYSFS_ROOT = "/sys/class/drm"
+DEFAULT_PROC_MEMINFO_PATH = "/proc/meminfo"
+DEFAULT_PROC_VMSTAT_PATH = "/proc/vmstat"
+
+_DRM_CARD_RE = re.compile(r"card\d+")
+_MEMINFO_KEYS = {
+    "MemAvailable": "mem_available_bytes",
+    "CmaFree": "cma_free_bytes",
+}
+
 
 def _list_thermal_zones(root: str = DEFAULT_THERMAL_SYSFS_ROOT) -> list[dict]:
     """
@@ -187,6 +199,102 @@ def _resolve_cpu_temp(thermal_root: str = DEFAULT_THERMAL_SYSFS_ROOT,
     return temp
 
 
+def _read_gpu_gtt_memory(drm_root: str = DEFAULT_DRM_SYSFS_ROOT) -> dict | None:
+    """Read AMD/DRM GTT memory usage from the first valid card*/device/ entry.
+
+    Returns {"gpu_mem_used_bytes": int, "gpu_mem_total_bytes": int} or None if
+    no card exposes both readable non-negative integer files (with total > 0).
+    """
+    try:
+        entries = sorted(os.listdir(drm_root))
+    except OSError:
+        return None
+
+    for entry in entries:
+        if not _DRM_CARD_RE.fullmatch(entry):
+            continue
+        device_dir = os.path.join(drm_root, entry, "device")
+        try:
+            with open(os.path.join(device_dir, "mem_info_gtt_used")) as fh:
+                used = int(fh.read().strip())
+            with open(os.path.join(device_dir, "mem_info_gtt_total")) as fh:
+                total = int(fh.read().strip())
+        except (OSError, ValueError):
+            continue
+        if used < 0 or total <= 0:
+            continue
+        return {
+            "gpu_mem_used_bytes": used,
+            "gpu_mem_total_bytes": total,
+        }
+    return None
+
+
+def _read_proc_meminfo(path: str = DEFAULT_PROC_MEMINFO_PATH) -> dict:
+    """Read MemAvailable and CmaFree from /proc/meminfo, converting kB to bytes."""
+    result: dict = {}
+    try:
+        with open(path) as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                key = parts[0].rstrip(":")
+                out_key = _MEMINFO_KEYS.get(key)
+                if not out_key:
+                    continue
+                try:
+                    value_kb = int(parts[1])
+                except ValueError:
+                    continue
+                if value_kb < 0:
+                    continue
+                result[out_key] = value_kb * 1024
+    except OSError:
+        return {}
+    return result
+
+
+def _read_oom_kill_count(path: str = DEFAULT_PROC_VMSTAT_PATH) -> int | None:
+    """Read the kernel oom_kill counter from /proc/vmstat, or None if absent."""
+    try:
+        with open(path) as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "oom_kill":
+                    try:
+                        count = int(parts[1])
+                    except ValueError:
+                        return None
+                    return count if count >= 0 else None
+    except OSError:
+        return None
+    return None
+
+
+def _collect_memory_extras(
+    drm_root: str = DEFAULT_DRM_SYSFS_ROOT,
+    meminfo_path: str = DEFAULT_PROC_MEMINFO_PATH,
+    vmstat_path: str = DEFAULT_PROC_VMSTAT_PATH,
+) -> dict:
+    """Collect optional GPU GTT, meminfo, and OOM-kill metrics for payload.extra."""
+    extras: dict = {}
+
+    gtt = _read_gpu_gtt_memory(drm_root)
+    if gtt is not None:
+        extras.update(gtt)
+
+    meminfo = _read_proc_meminfo(meminfo_path)
+    if meminfo:
+        extras.update(meminfo)
+
+    oom_kills = _read_oom_kill_count(vmstat_path)
+    if oom_kills is not None:
+        extras["oom_kill_count"] = oom_kills
+
+    return extras
+
+
 def collect() -> dict:
     """Collect Linux system metrics."""
     payload = base_metrics()
@@ -200,5 +308,10 @@ def collect() -> dict:
     temp = _resolve_cpu_temp()
     if temp is not None:
         payload["temp_cpu_c"] = temp
+
+    # GPU GTT, MemAvailable/CmaFree, and OOM-kill counters (best-effort)
+    extras = _collect_memory_extras()
+    if extras:
+        payload.setdefault("extra", {}).update(extras)
 
     return payload
