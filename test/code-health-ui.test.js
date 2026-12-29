@@ -18,6 +18,7 @@ const { buildApp } = require('../src/server');
 const { openDatabase } = require('../src/db');
 const { getObjectiveHistory } = require('../src/code-health/store');
 const { buildCodeHealthView, codeHealthPage, summarizeSubjective } = require('../src/render/code-health');
+const { resolveEvidenceRefs } = require('../src/code-health/evidence-refs');
 const { filterSubjectiveEvidence } = require('../src/code-health/munin-export');
 
 const NOW = '2026-10-10T12:00:00Z';
@@ -634,5 +635,175 @@ describe('code-health trend graphs', () => {
     assert.match(html, /class="ch-chart-line"/);
     assert.match(html, /Δ \+10%/);
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  });
+});
+
+describe('code-health sprint markers and default resolveEvidenceRefs', () => {
+  it('renders Plane cycle sprint markers cleanly in classic and round-scopes views and escapes labels', () => {
+    const history = {
+      ...historyFixture(),
+      slots: [
+        objectiveSlot(
+          'coverage',
+          'repository',
+          measuredPoint('coverage', { id: 'p2', at: '2026-10-10T10:00:00Z', payload: { covered: 80, eligible: 100 } }),
+          [
+            measuredPoint('coverage', { id: 'p1', at: '2026-09-20T10:00:00Z', payload: { covered: 70, eligible: 100 } }),
+            measuredPoint('coverage', { id: 'p2', at: '2026-10-10T10:00:00Z', payload: { covered: 80, eligible: 100 } }),
+          ],
+        ),
+      ],
+    };
+    const sprintMarkers = [
+      { label: 'Old Cycle', start: '2026-01-01T00:00:00.000Z', end: '2026-01-14T00:00:00.000Z', at: '2026-01-01T00:00:00.000Z', active: false },
+      { label: 'Sprint <img src=x> 4', start: '2026-10-01T00:00:00.000Z', end: '2026-10-14T00:00:00.000Z', at: '2026-10-01T00:00:00.000Z', active: true },
+    ];
+    const view = buildCodeHealthView({
+      repoName: 'heimdall',
+      days: 90,
+      objectiveHistory: history,
+      subjective: emptySubjective(),
+      sprintMarkers,
+      now: new Date(NOW),
+    });
+    assert.equal(view.sprintMarkers.length, 1);
+    assert.equal(view.sprintMarkers[0].label, 'Sprint <img src=x> 4');
+    assert.equal(view.sprintMarkers[0].active, true);
+
+    const html = codeHealthPage('v', view);
+    assert.match(html, /class="opts ch-sprints"/);
+    assert.match(html, /class="ch-sp is-active"/);
+    assert.match(html, /class="rs-sp"/);
+    assert.match(html, /Sprint &lt;img src=x&gt; 4 \(2026-10-01 to 2026-10-14 · active\)/);
+    assert.doesNotMatch(html, /<img src=x>|No sprint marker supplied/);
+
+    const emptyHtml = codeHealthPage('v', buildCodeHealthView({
+      repoName: 'heimdall',
+      days: 90,
+      objectiveHistory: history,
+      subjective: emptySubjective(),
+      sprintMarkers: [],
+      now: new Date(NOW),
+    }));
+    assert.doesNotMatch(emptyHtml, /class="opts ch-sprints"|class="rs-sp"/);
+    assert.match(emptyHtml, /No sprint marker supplied\./);
+  });
+
+  it('prefers pinned slot markers over repo-level cycle markers', () => {
+    const history = {
+      ...historyFixture(),
+      slots: [objectiveSlot('coverage', 'repository', measuredPoint('coverage', { series: 'cov:v1' }))],
+    };
+    const view = buildCodeHealthView({
+      repoName: 'heimdall',
+      days: 90,
+      objectiveHistory: history,
+      subjective: emptySubjective(),
+      sprintMarkers: [
+        { label: 'Repo Cycle', start: '2026-10-01T00:00:00.000Z', end: '2026-10-14T00:00:00.000Z', active: true },
+        { slot_ref: 'ref:slot-repository-coverage', series_key: 'cov:v1', label: 'Pinned Sprint', at: '2026-10-05T00:00:00.000Z' },
+      ],
+      now: new Date(NOW),
+    });
+    const slot = view.objective.find((m) => m.id === 'coverage').slots[0];
+    assert.equal(slot.sprint.label, 'Pinned Sprint');
+  });
+
+  it('safely resolves bounded module refs without filesystem access or leaking unsafe refs', () => {
+    const refs = [
+      'ref:slot-coverage',
+      'ref:module-core-data',
+      'ref:module-src/server.js',
+      'ref:feature-rust-core-no-default',
+      'src/render/code-health.js',
+      'https://evil.example/a',
+      'file:///etc/passwd',
+      '/etc/passwd',
+      '~/secret',
+      'C:\\Windows\\System32',
+      '../escape.js',
+      'src/../secret.js',
+      '.env',
+      'src/.git/config',
+      'ref:worker-observation',
+      'ref:module-../passwd',
+      'ref:module-.env',
+      'bad\nline',
+      '__proto__',
+      'a'.repeat(81),
+    ];
+    const resolved = resolveEvidenceRefs(null, refs, { repoName: 'heimdall' });
+    assert.deepEqual(resolved, {
+      'ref:slot-coverage': 'coverage',
+      'ref:module-core-data': 'core data',
+      'ref:module-src/server.js': 'src/server.js',
+      'ref:feature-rust-core-no-default': 'feature: rust core no default',
+      'src/render/code-health.js': 'src/render/code-health.js',
+    });
+
+    const many = Array.from({ length: 80 }, (_, i) => `src/mod-${i}.js`);
+    assert.equal(Object.keys(resolveEvidenceRefs(null, many)).length, 64);
+  });
+
+  it('wires default resolveEvidenceRefs and overridable/fail-safe getSprintMarkers in buildApp', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heimdall-code-health-defaults-'));
+    const routeDb = openDatabase(path.join(dir, 'test.db'));
+    const contract = await require('../src/code-health/contract').loadContract();
+    const fixture = require('../src/code-health/contract/tests/fixtures/code-health/agent-positive.json');
+    const records = JSON.parse(JSON.stringify(fixture.records)).map((record) => ({
+      ...record,
+      repo_owner: OWNER,
+      repo_name: REPO,
+      observed_at: NOW,
+      module_refs: ['ref:module-core-data'],
+    }));
+    const validSubjective = {
+      records: records.map((record) => ({ record, retention: { classification: 'public' } })),
+      contextRecords: [],
+      aggregate: contract.aggregateRecords(records),
+      collection: { status: 'committed', last_attempt_at: NOW, last_success_at: NOW, last_error_code: null },
+    };
+    const markerProviders = {
+      readSubjectiveEvidence: async () => validSubjective,
+      getSprintMarkers: async () => [
+        { label: 'Override Cycle', start: '2026-10-01T00:00:00.000Z', end: '2026-10-14T00:00:00.000Z', at: '2026-10-01T00:00:00.000Z', active: true },
+      ],
+    };
+    const { app: markerApp } = buildApp(routeDb, {
+      runtimeRoot: path.resolve(__dirname, '..'),
+      grimnirPath: path.join(TEST_HOME, 'no-nodes.json'),
+      now: () => Date.parse(NOW),
+      codeHealth: { providers: markerProviders },
+    });
+    const { app: failingApp } = buildApp(routeDb, {
+      runtimeRoot: path.resolve(__dirname, '..'),
+      grimnirPath: path.join(TEST_HOME, 'no-nodes.json'),
+      now: () => Date.parse(NOW),
+      codeHealth: {
+        providers: {
+          getSprintMarkers: async () => { throw new Error('boom'); },
+        },
+      },
+    });
+    try {
+      await markerApp.ready();
+      const api = await markerApp.inject({ method: 'GET', url: '/api/code-health?repo=sagascript' });
+      assert.equal(api.statusCode, 200);
+      const body = api.json();
+      assert.equal(body.sprintMarkers.length, 1);
+      assert.equal(body.sprintMarkers[0].label, 'Override Cycle');
+      assert.deepEqual(Object.values(body.filters.moduleLabels), ['core data']);
+      assert.equal(body.subjective.recurrentModules[0].label, 'core data');
+      assert.ok(body.subjective.recurrentModules[0].count >= 1);
+
+      await failingApp.ready();
+      const fallback = await failingApp.inject({ method: 'GET', url: '/api/code-health?repo=sagascript' });
+      assert.equal(fallback.statusCode, 200);
+      assert.deepEqual(fallback.json().sprintMarkers, []);
+    } finally {
+      await markerApp.close();
+      await failingApp.close();
+      routeDb.close();
+    }
   });
 });

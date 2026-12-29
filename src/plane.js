@@ -20,7 +20,34 @@ const DEFAULT_PROJECTS = [
   'GRIM', 'MUNIN', 'HUGIN', 'INFER', 'BROKKR', 'GOPS', 'CCONF', 'HEIM', 'MIMIR',
   'SKULD', 'RATA', 'MZERO', 'SKILLS', 'SKILLSP', 'NOX', 'CBATTLE', 'SWARM', 'TOKEN',
 ];
+// Canonical mapping from Plane project identifier -> GitHub repo name.
+const PLANE_TO_REPO = Object.freeze({
+  GRIM: 'grimnir',
+  MUNIN: 'munin-memory',
+  HUGIN: 'hugin',
+  INFER: 'gille-inference',
+  BROKKR: 'brokkr',
+  HEIM: 'heimdall',
+  MIMIR: 'mimir',
+  SKULD: 'skuld',
+  RATA: 'ratatoskr',
+  CCONF: 'claude-config',
+  SKILLS: 'skills',
+  SKILLSP: 'skills-private',
+  SWARM: 'agent-swarm-evaluation',
+  SAGA: 'sagascript',
+  GOPS: 'grimnir-ops',
+  NOX: 'nox',
+  CBATTLE: 'cbattle',
+  MZERO: 'mzero',
+  TOKEN: 'tokenatlas',
+});
+const REPO_TO_PLANE = Object.freeze(
+  Object.fromEntries(Object.entries(PLANE_TO_REPO).map(([k, v]) => [v, k])),
+);
 const GROUPS = ['backlog', 'unstarted', 'started', 'completed', 'cancelled'];
+const MAX_SPRINT_MARKERS = 24;
+const MAX_SPRINT_LABEL_LEN = 80;
 const REQUEST_TIMEOUT_MS = 8000;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;          // 3000 issues/project ceiling; marks the project truncated
@@ -115,18 +142,24 @@ async function fetchRaw(cfg, fetchImpl, previous = new Map()) {
   const errors = [];
   const raw = await mapLimit(projects, CONCURRENCY, async (p) => {
     const base = `projects/${encodeURIComponent(p.id)}`;
+    const id = String(p.identifier).toUpperCase();
     try {
       const states = await listAll(cfg, `${base}/states`, fetchImpl);
       const issues = await listAll(cfg, `${base}/${ISSUES_PATH}`, fetchImpl);
-      const cycles = await listAll(cfg, `${base}/cycles`, fetchImpl);
+      let cycleItems = [];
+      try {
+        cycleItems = (await listAll(cfg, `${base}/cycles`, fetchImpl)).items;
+      } catch {
+        // Best-effort: non-2xx or disabled cycles must not affect project/issue fetching.
+        cycleItems = previous.get(id)?.cycles || [];
+      }
       const modules = await listAll(cfg, `${base}/modules`, fetchImpl);
       return {
-        identifier: String(p.identifier).toUpperCase(), name: String(p.name || p.identifier),
-        states: states.items, issues: issues.items, cycles: cycles.items, modules: modules.items,
+        identifier: id, name: String(p.name || p.identifier),
+        states: states.items, issues: issues.items, cycles: cycleItems, modules: modules.items,
         truncated: issues.truncated,
       };
     } catch (err) {
-      const id = String(p.identifier).toUpperCase();
       errors.push({ project: id, error: err.message });
       return previous.get(id) || null; // carry the last good data forward; the page flags the project
     }
@@ -136,6 +169,64 @@ async function fetchRaw(cfg, fetchImpl, previous = new Map()) {
 
 const ts = (v) => { const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
 const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
+
+function normalizeRepoSlug(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
+}
+
+function sanitizeCycleLabel(name) {
+  // Strip control characters (C0/DEL) and collapse whitespace into a bounded label.
+  const cleaned = String(name || '')
+    .replace(/[\x00-\x1f\x7f]+/g, ' ') // eslint-disable-line no-control-regex
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || 'Cycle').slice(0, MAX_SPRINT_LABEL_LEN);
+}
+
+function matchProjectIdentifier(rawByProject, repoSlug) {
+  const slug = normalizeRepoSlug(repoSlug);
+  if (!slug || !rawByProject || typeof rawByProject.get !== 'function') return null;
+  const mapped = REPO_TO_PLANE[slug];
+  if (mapped && rawByProject.has(mapped)) return mapped;
+  for (const [id, project] of rawByProject.entries()) {
+    if (String(id).toLowerCase() === slug) return id;
+    if (normalizeRepoSlug(project?.name) === slug) return id;
+  }
+  return null;
+}
+
+/** Pure: raw Plane project -> bounded, dated sprint markers for code-health views. */
+function buildSprintMarkers(project, { since = null, asOf = null, now = Date.now(), limit = MAX_SPRINT_MARKERS } = {}) {
+  if (!project || !Array.isArray(project.cycles)) return [];
+  const cap = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, MAX_SPRINT_MARKERS) : MAX_SPRINT_MARKERS;
+  const sinceMs = since != null ? (typeof since === 'number' && Number.isFinite(since) ? since : ts(since)) : null;
+  const asOfMs = asOf != null ? (typeof asOf === 'number' && Number.isFinite(asOf) ? asOf : ts(asOf)) : null;
+  const nowMs = Number.isFinite(now) ? now : Date.now();
+  const identifier = String(project.identifier || '').toUpperCase();
+  const markers = [];
+
+  for (const c of project.cycles) {
+    if (!c || typeof c !== 'object' || c.archived_at) continue;
+    const startMs = ts(c.start_date);
+    const endMs = ts(c.end_date);
+    if (startMs === null || endMs === null || endMs < startMs) continue;
+    const endInclusiveMs = endMs + DAY;
+    if (sinceMs !== null && endInclusiveMs <= sinceMs) continue;
+    if (asOfMs !== null && startMs > asOfMs) continue;
+    markers.push({
+      label: sanitizeCycleLabel(c.name),
+      start: new Date(startMs).toISOString(),
+      end: new Date(endMs).toISOString(),
+      at: new Date(startMs).toISOString(),
+      source: 'plane-cycle',
+      active: nowMs >= startMs && nowMs < endInclusiveMs,
+      project: identifier,
+    });
+  }
+
+  markers.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end) || a.label.localeCompare(b.label));
+  return markers.length > cap ? markers.slice(-cap) : markers;
+}
 
 function weekStart(ms) {
   const d = new Date(ms);
@@ -314,7 +405,33 @@ function createPlaneClient({ env = process.env, fetchImpl = globalThis.fetch, no
     }
   }
 
-  return { get, refresh, start, stop };
+  function getSprintMarkersForRepo(repoSlug, range = {}) {
+    const cfg = settings(env);
+    if (!cfg.baseUrl || !cfg.apiKey || typeof fetchImpl !== 'function') return [];
+    const backingOff = lastFailureAt && now() - lastFailureAt < FAILURE_BACKOFF_MS;
+    if (!cache) {
+      if (!backingOff) refresh(); // warm in background; never block /code-health
+      return [];
+    }
+    if (now() - cache.fetchedAt > ttlMs && !backingOff) refresh();
+    const id = matchProjectIdentifier(cache.rawByProject, repoSlug);
+    if (!id) return [];
+    return buildSprintMarkers(cache.rawByProject.get(id), { ...range, now: now() });
+  }
+
+  return { get, getSprintMarkersForRepo, refresh, start, stop };
 }
 
-module.exports = { createPlaneClient, buildSnapshot, listAll, settings, weekStart, DEFAULT_PROJECTS, GROUPS };
+module.exports = {
+  createPlaneClient,
+  buildSnapshot,
+  buildSprintMarkers,
+  listAll,
+  settings,
+  weekStart,
+  DEFAULT_PROJECTS,
+  GROUPS,
+  PLANE_TO_REPO,
+  REPO_TO_PLANE,
+  MAX_SPRINT_MARKERS,
+};

@@ -9,6 +9,8 @@ const { REJECTION_REASONS } = require('../code-health/collection-status');
 const MAX_HISTORY_POINTS = 12;
 const MAX_SERIES_POINTS = 60;
 const MAX_EVIDENCE_ROWS = 6;
+const MAX_SPRINT_MARKERS = 24;
+const DAY_MS = 86400000;
 const CI_CONCLUSIONS = Object.freeze(['success', 'failure', 'infra_failure', 'cancelled', 'skipped', 'pending', 'unknown']);
 const CI_ELIGIBLE_CONCLUSIONS = new Set(['success', 'failure', 'infra_failure']);
 const CI_EXCLUSION_ORDER = Object.freeze(['cancelled', 'pending', 'skipped', 'unknown']);
@@ -305,14 +307,59 @@ function compatibleBaseline(points, latest) {
   return first.snapshot_id === latest.snapshot_id ? compatible[compatible.length - 2] : first;
 }
 
-function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
+function normalizeRepoSprintMarkers(sprintMarkers, sinceIso, asOfIso) {
+  if (!Array.isArray(sprintMarkers)) return [];
+  const sinceMs = sinceIso ? Date.parse(sinceIso) : null;
+  const asOfMs = asOfIso ? Date.parse(asOfIso) : null;
+  const out = [];
+  for (const marker of sprintMarkers) {
+    if (!marker || typeof marker !== 'object' || marker.slot_ref) continue;
+    const start = compactTime(marker.start || marker.at);
+    if (!start) continue;
+    const startMs = Date.parse(start);
+    const end = compactTime(marker.end);
+    const endMs = end ? Date.parse(end) : null;
+    if (endMs !== null && endMs < startMs) continue;
+    if (Number.isFinite(sinceMs) && (endMs !== null ? endMs + DAY_MS : startMs) <= sinceMs) continue;
+    if (Number.isFinite(asOfMs) && startMs > asOfMs) continue;
+    const label = String(marker.label || 'Sprint')
+      .replace(/[\x00-\x1f\x7f]+/g, ' ') // eslint-disable-line no-control-regex
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'Sprint';
+    out.push({ label, at: start, start, end, active: marker.active === true });
+  }
+  out.sort((a, b) => a.start.localeCompare(b.start) || (a.end || '').localeCompare(b.end || '') || a.label.localeCompare(b.label));
+  return out.length > MAX_SPRINT_MARKERS ? out.slice(-MAX_SPRINT_MARKERS) : out;
+}
+
+function formatSprintMarker(sprint) {
+  if (!sprint) return null;
+  const label = sprint.label || 'Sprint marker';
+  if (sprint.start && sprint.end) {
+    const range = `${sprint.start.slice(0, 10)} to ${sprint.end.slice(0, 10)}`;
+    return `${label} (${range}${sprint.active ? ' · active' : ''})`;
+  }
+  if (sprint.at) return `${label} (${sprint.at.slice(0, 10)})`;
+  return label;
+}
+
+function normalizeObjectiveSlot(slot, metric, nowIso, slotMarkers, repoMarkers = []) {
   const points = Array.isArray(slot.points) ? slot.points : [];
   const latest = slot.latest || null;
   const status = pointStatus(latest);
   const latestValue = status.status === 'measured' ? metricDisplay(metric.id, latest, metric) : null;
   const baseline = compatibleBaseline(points, latest);
-  const sprint = sprintMarkers.find((marker) => marker && marker.slot_ref === slot.slot_ref
+  const pinnedSprint = slotMarkers.find((marker) => marker && marker.slot_ref === slot.slot_ref
     && marker.series_key && marker.series_key === latest?.series_key) || null;
+  const cycleSprint = !pinnedSprint
+    ? (repoMarkers.find((marker) => marker.active) || (repoMarkers.length ? repoMarkers[repoMarkers.length - 1] : null))
+    : null;
+  const sprint = pinnedSprint
+    ? { label: String(pinnedSprint.label || 'Sprint marker').slice(0, 80), at: compactTime(pinnedSprint.at), value: metricDisplay(metric.id, pinnedSprint.point, metric) }
+    : cycleSprint
+      ? { label: cycleSprint.label, at: cycleSprint.at, start: cycleSprint.start, end: cycleSprint.end, active: cycleSprint.active, value: null }
+      : null;
   const scope = typeof slot.scope === 'string' && slot.scope ? slot.scope : 'repository';
   const history = points.filter((point) => point && point.kind === 'snapshot' && !point.superseded)
     .slice(-MAX_HISTORY_POINTS)
@@ -372,7 +419,7 @@ function normalizeObjectiveSlot(slot, metric, nowIso, sprintMarkers) {
     evidence: latestValue ? evidenceRows(metric.id, latest.payload, metric) : [],
     baseline: baseline ? { at: compactTime(baseline.observed_at), value: metricDisplay(metric.id, baseline, metric), revision: shortRevision(baseline.commit) } : null,
     baselineNote: baseline ? null : (latestValue ? 'One retained point or no compatible series baseline.' : 'No compatible baseline is available.'),
-    sprint: sprint ? { label: String(sprint.label || 'Sprint marker').slice(0, 80), at: compactTime(sprint.at), value: metricDisplay(metric.id, sprint.point, metric) } : null,
+    sprint,
     sprintNote: sprint ? null : 'No sprint marker supplied.',
     history,
     series,
@@ -523,6 +570,10 @@ function buildCodeHealthView({
   const selectedCohort = cohort === 'all' || cohortOptions.includes(cohort) ? cohort : 'all';
   const nowDate = now instanceof Date ? now : new Date(now);
   const asOf = compactTime(objectiveHistory.as_of) || compactTime(nowDate.toISOString()) || new Date().toISOString();
+  const rawMarkers = Array.isArray(sprintMarkers) ? sprintMarkers : [];
+  const slotMarkers = rawMarkers.filter((marker) => marker && marker.slot_ref);
+  const effectiveSince = compactTime(objectiveHistory.since) || compactTime(new Date(Date.parse(asOf) - days * DAY_MS).toISOString());
+  const repoMarkers = normalizeRepoSprintMarkers(rawMarkers, effectiveSince, asOf);
   const allMetrics = metricsForSlots(slots);
   const sectionsOf = (from, { dropEmptyCustom = false } = {}) => allMetrics
     .map((metric) => ({
@@ -534,7 +585,7 @@ function buildCodeHealthView({
       ...(metric.custom ? { custom: true, direction: metric.direction } : {}),
       slots: from.filter((slot) => slot.metric === metric.id)
         .slice(0, 40)
-        .map((slot) => normalizeObjectiveSlot(slot, metric, asOf, Array.isArray(sprintMarkers) ? sprintMarkers : [])),
+        .map((slot) => normalizeObjectiveSlot(slot, metric, asOf, slotMarkers, repoMarkers)),
     }))
     .filter((section) => !dropEmptyCustom || !section.custom || section.slots.length > 0);
   // The scopes need every area, to offer the others when one is selected.
@@ -568,6 +619,7 @@ function buildCodeHealthView({
     objectiveCollection: objectiveCollectionView(objectiveSource),
     objective: sections,
     objectiveAllAreas: everySection,
+    sprintMarkers: repoMarkers,
     subjective: summarizeSubjective(subjective, repo.name, resolvedEvidenceRefs, { cohort: selectedCohort }),
     acceptance: {
       producer: 'Read-only stored evidence; no collection is triggered by this view.',
@@ -757,7 +809,7 @@ function objectiveCard(metric, view) {
       <dl class="ch-evidence">${pair('Observed', slot.observedAt)}${pair('Collected', slot.collectedAt)}${pair('Revision', slot.revision)}${pair('Tool', slot.tool || 'Unknown')}${pair('Config digest', slot.configVersion || 'Unknown')}${pair('Scope digest', slot.scopeDigest || 'Unknown')}</dl>
       ${evidence}
       <div class="ch-baseline"><strong>Compatible baseline</strong><span>${baseline}</span></div>
-      <div class="ch-baseline"><strong>Sprint marker</strong><span>${esc(slot.sprint?.label || slot.sprintNote || 'No sprint marker supplied.')}</span></div>
+      <div class="ch-baseline"><strong>Sprint marker</strong><span>${esc(formatSprintMarker(slot.sprint) || slot.sprintNote || 'No sprint marker supplied.')}</span></div>
       ${history}
     </article>`;
   }).join('') : '<p class="ch-muted">No registered metric slots match this module filter.</p>';

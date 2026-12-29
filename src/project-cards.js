@@ -12,33 +12,7 @@
 const { REPOSITORIES } = require('./code-health/registry');
 const { getObjectiveHistory, readObjectiveSourceState } = require('./code-health/store');
 const { driftStateFromRow } = require('./drift-compare');
-
-// Canonical mapping from Plane project identifier -> GitHub repo name.
-const PLANE_TO_REPO = Object.freeze({
-  GRIM: 'grimnir',
-  MUNIN: 'munin-memory',
-  HUGIN: 'hugin',
-  INFER: 'gille-inference',
-  BROKKR: 'brokkr',
-  HEIM: 'heimdall',
-  MIMIR: 'mimir',
-  SKULD: 'skuld',
-  RATA: 'ratatoskr',
-  CCONF: 'claude-config',
-  SKILLS: 'skills',
-  SKILLSP: 'skills-private',
-  SWARM: 'agent-swarm-evaluation',
-  SAGA: 'sagascript',
-  GOPS: 'grimnir-ops',
-  NOX: 'nox',
-  CBATTLE: 'cbattle',
-  MZERO: 'mzero',
-  TOKEN: 'tokenatlas',
-});
-
-const REPO_TO_PLANE = Object.freeze(
-  Object.fromEntries(Object.entries(PLANE_TO_REPO).map(([k, v]) => [v, k])),
-);
+const { PLANE_TO_REPO, REPO_TO_PLANE } = require('./plane');
 
 const CI_ELIGIBLE = new Set(['success', 'failure', 'infra_failure']);
 

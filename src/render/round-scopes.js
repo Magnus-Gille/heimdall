@@ -48,8 +48,16 @@ function scale(values, percent) {
   return { lo, hi, ticks };
 }
 
+function sprintRangeText(m) {
+  const s = Date.parse(m.start || m.at);
+  const e = m.end ? Date.parse(m.end) : null;
+  if (!Number.isFinite(s)) return '';
+  if (Number.isFinite(e) && e >= s) return `${day(s)}–${day(e)}`;
+  return day(s);
+}
+
 /** One scope. `win` is shared, so a moment has the same x on every scope. */
-function scope(metric, slot, win, index = 0) {
+function scope(metric, slot, win, index = 0, sprintMarkers = []) {
   const k = TRACE[metric.id] || CUSTOM_TRACES[index % CUSTOM_TRACES.length];
   const pts = (slot?.series || []).map((p) => ({ ...p, t: Date.parse(p.at) })).filter((p) => Number.isFinite(p.t) && p.t >= win.from && p.t <= win.to);
   const name = metric.label;
@@ -68,6 +76,11 @@ function scope(metric, slot, win, index = 0) {
   const Y = (v) => 690 - (v - sc.lo) / (sc.hi - sc.lo) * 340;
   const line = pts.map((p, i) => `${i === 0 || pts[i - 1].segment !== p.segment ? 'M' : 'L'}${X(p.t).toFixed(1)} ${Y(p.value).toFixed(1)}`).join('');
   const breaks = pts.map((p, i) => (i && pts[i - 1].segment !== p.segment ? `M${((X(pts[i - 1].t) + X(p.t)) / 2).toFixed(1)} 330V710` : '')).join('');
+  const sprintTicks = sprintMarkers
+    .map((m) => Date.parse(m.start || m.at))
+    .filter((t) => Number.isFinite(t) && t > win.from && t < win.to)
+    .map((t) => `M${X(t).toFixed(1)} 330V710`)
+    .join('');
   const delta = Number((last.value - run[0].value).toFixed(1));
   // An unqualified dead-code graph may show raw candidates but cannot headline an improvement trend.
   const unqualified = last.graphStatus === 'unqualified';
@@ -78,7 +91,7 @@ function scope(metric, slot, win, index = 0) {
   const trendWord = unqualified ? 'raw change, unqualified graph' : delta === 0 ? 'level' : good == null ? 'change' : good ? 'better' : 'worse';
   const deltaText = run.length < 2 ? 'one point in this series' : `${delta > 0 ? '+' : delta < 0 ? '−' : ''}${Math.abs(delta)}${unit} ${trendWord}`;
   return `<div class="rs t-${k}" data-points="${esc(JSON.stringify(data))}"><div class="rs-t" role="img" aria-label="${esc(`${name}: ${show(run[0])}${unit} to ${show(last)}${unit}`)}">${face(
-    `<path class="rs-g" d="${grid}${sc.ticks.map((v) => { const y = Y(v); const h = chord(y); return `M${(500 - h).toFixed(0)} ${y.toFixed(1)}H${(500 + h).toFixed(0)}`; }).join('')}"/>${breaks ? `<path class="rs-k" d="${breaks}"/>` : ''}<path class="rs-c" d="M0 0"/><path class="rs-b" d="${line}"/><path class="rs-l" d="${line}"/><circle class="rs-d" cx="${X(last.t).toFixed(1)}" cy="${Y(last.value).toFixed(1)}" r="17"/>`,
+    `<path class="rs-g" d="${grid}${sc.ticks.map((v) => { const y = Y(v); const h = chord(y); return `M${(500 - h).toFixed(0)} ${y.toFixed(1)}H${(500 + h).toFixed(0)}`; }).join('')}"/>${breaks ? `<path class="rs-k" d="${breaks}"/>` : ''}${sprintTicks ? `<path class="rs-sp" d="${sprintTicks}"/>` : ''}<path class="rs-c" d="M0 0"/><path class="rs-b" d="${line}"/><path class="rs-l" d="${line}"/><circle class="rs-d" cx="${X(last.t).toFixed(1)}" cy="${Y(last.value).toFixed(1)}" r="17"/>`,
     `<span class="rs-v"><b>${show(last)}</b><small>${esc(unit)}</small></span>${[sc.ticks[0], sc.ticks[sc.ticks.length - 1]].map((v) => `<span class="rs-y" style="top:${(Y(v) / 10).toFixed(1)}%">${v}</span>`).join('')}<span class="rs-n">${esc(note(last))}</span>`,
   )}</div><h2 class="disp">${esc(name)}</h2><p class="${good == null ? 'muted' : good ? 'is-ok' : 'is-warn'}">${esc(deltaText)}</p><p title="${esc(slot.value || '')}">${esc(String(slot.value || '').split(' · ')[0])}${unqualified ? ' · unqualified graph' : ''}</p></div>`;
 }
@@ -147,14 +160,24 @@ function roundScopes(view) {
   const kept = Object.fromEntries(['module', 'cohort'].map((k) => [k, view.filters[k]]).filter(([, v]) => v && v !== 'all'));
   const q = (over) => `/code-health?${new URLSearchParams({ repo: view.repository.name, days: String(view.period.requestedDays), ...(over.repo ? {} : kept), ...over })}`.replace(/&/g, '&amp;');
   const key = (href, label, on, aria) => `<a class="rkey" href="${href}" aria-label="${esc(aria)}"${on ? ' aria-current="true"' : ''}>${esc(label)}</a>`;
+  const sprintMarkers = Array.isArray(view.sprintMarkers)
+    ? view.sprintMarkers.filter((m) => m && typeof m.label === 'string' && (m.start || m.at)).slice(-8)
+    : [];
+  const sprintBar = sprintMarkers.length
+    ? `\n    <div class="opts ch-sprints" aria-label="Sprint markers"><span>sprints</span>${sprintMarkers.map((m) => {
+      const range = sprintRangeText(m);
+      const text = range ? `${m.label} · ${range}` : m.label;
+      return `<span class="ch-sp${m.active ? ' is-active' : ''}"${m.active ? ' aria-current="true"' : ''}>${esc(text)}</span>`;
+    }).join('')}</div>`
+    : '';
   const secondaryRack = secondaryColumns.length
-    ? `\n    <section class="ch-extra" aria-label="Additional quality metrics"><h2 class="disp ch-extra-h">Additional quality metrics</h2><div class="rack is-secondary" data-cols="${colsAttr(secondaryColumns)}">${secondaryColumns.map((c, i) => scope(c.metric, c.slot, win, i)).join('')}</div></section>`
+    ? `\n    <section class="ch-extra" aria-label="Additional quality metrics"><h2 class="disp ch-extra-h">Additional quality metrics</h2><div class="rack is-secondary" data-cols="${colsAttr(secondaryColumns)}">${secondaryColumns.map((c, i) => scope(c.metric, c.slot, win, i, sprintMarkers)).join('')}</div></section>`
     : '';
   return `<div class="ch-top"><h1 class="disp">${esc(view.repository.name)}</h1>
       <div class="kset" role="group" aria-label="Repository">${(view.repositories || []).map((r) => key(q({ repo: r.name }), r.short, r.name === view.repository.name, r.label)).join('')}</div>
       <div class="kset" role="group" aria-label="Period">${view.filters.periods.map((d) => key(q({ days: String(d) }), `${d}D`, d === view.period.requestedDays, `${d} days`)).join('')}</div></div>
-    ${areas.length > 1 ? `<nav class="opts ch-areas" aria-label="Code area"><span>area</span>${areas.map((a) => `<a class="opt" href="${q({ module: a })}"${a === area ? ' aria-current="true"' : ''}>${esc(a)}</a>`).join('')}</nav>` : ''}
-    <div class="rack" data-cols="${colsAttr(primaryColumns)}">${primaryColumns.map((c, i) => scope(c.metric, c.slot, win, i)).join('')}</div>${secondaryRack}
+    ${areas.length > 1 ? `<nav class="opts ch-areas" aria-label="Code area"><span>area</span>${areas.map((a) => `<a class="opt" href="${q({ module: a })}"${a === area ? ' aria-current="true"' : ''}>${esc(a)}</a>`).join('')}</nav>` : ''}${sprintBar}
+    <div class="rack" data-cols="${colsAttr(primaryColumns)}">${primaryColumns.map((c, i) => scope(c.metric, c.slot, win, i, sprintMarkers)).join('')}</div>${secondaryRack}
     <div class="duo">${revisionLog(view, columns, areas.length > 1 ? area : null)}${opinionLog(view.subjective)}</div>`;
 }
 
