@@ -26,6 +26,7 @@ const REPO_LABELS = Object.freeze({
   tokenatlas: 'TokenAtlas',
   heimdall: 'Heimdall',
   grimnir: 'Grimnir',
+  brokkr: 'Brokkr',
 });
 const REPO_KEYS = Object.freeze({
   sagascript: 'SAGA',
@@ -34,6 +35,7 @@ const REPO_KEYS = Object.freeze({
   tokenatlas: 'TOKEN',
   heimdall: 'HEIM',
   grimnir: 'GRIM',
+  brokkr: 'BROKKR',
 });
 const STATUS_LABELS = Object.freeze({
   measured: 'Measured',
