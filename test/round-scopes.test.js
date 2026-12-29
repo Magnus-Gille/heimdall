@@ -93,4 +93,14 @@ describe('roundScopes', () => {
     assert.match(html, /class="rs-l"/);
     assert.doesNotMatch(html, /NaN|Infinity/);
   });
+
+  it('top-aligns round scope gauges on one horizontal line without staggered padding-top offsets', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'console.css'), 'utf8');
+    const rackRule = css.match(/\.rack\s*\{([^}]*)\}/);
+    assert.ok(rackRule, '.rack rule must exist');
+    assert.match(rackRule[1], /\balign-items\s*:\s*start\b/);
+    assert.doesNotMatch(css, /\.rs:nth-child\(/);
+  });
 });

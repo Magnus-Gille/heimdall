@@ -732,4 +732,12 @@ describe('fleetPage — history range switch', () => {
     assert.match(pageHtml, /agent deadbee<\/span><span class="status-badge is-warn">[\s\S]*?drift<\/span>/);
     db.close();
   });
+
+  it('aligns fleet host card metric bars and footers even when extra badges wrap', () => {
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'components.css'), 'utf8');
+    assert.match(css, /\.grid:has\(>\s*\.machine-card\)\s*\{\s*align-items:\s*stretch;\s*\}/);
+    assert.match(css, /\.card\.machine-card\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/);
+    assert.match(css, /\.machine-card:has\(>\s*\.machine-metrics\)\s*\.machine-sub:not\(\.machine-agent\)\s*\{[^}]*min-height:/);
+    assert.match(css, /\.machine-foot\s*\{[^}]*margin-top:\s*auto;/);
+  });
 });

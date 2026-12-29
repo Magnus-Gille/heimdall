@@ -12,7 +12,7 @@
   gap: var(--space-4);
 }
 
-.ch-page-head h1 {
+.ch-page-head h2 {
   margin: 0;
   color: var(--text-bright);
   font-size: var(--text-2xl);
