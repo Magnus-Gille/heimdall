@@ -14,6 +14,16 @@ const MAX_MOUNT = 200;
 const MAX_EXTRA_KEYS = 32;
 const MAX_EXTRA_STRING = 500;
 const MAX_AGENT_VERSION = 64;
+const MAX_SERVICES = 60;
+const MAX_UNPROXIED_MODEL_SERVERS = 10;
+const UNIT_NAME_RE = /^[A-Za-z0-9@._:-]{1,128}$/;
+const COMM_NAME_RE = /^[A-Za-z0-9._+-]{1,64}$/;
+const SUB_STATE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const SERVICE_SCOPES = new Set(['system', 'user']);
+const SERVICE_STATES = new Set([
+  'active', 'inactive', 'failed', 'activating',
+  'deactivating', 'reloading', 'maintenance', 'unknown',
+]);
 const { validateCapabilityContract } = require('./capabilities');
 
 const NUMERIC_FIELDS = [
@@ -94,6 +104,43 @@ function validatePushPayload(body) {
     }
   }
 
+  if (body.services != null) {
+    if (!Array.isArray(body.services)) {
+      errors.push('services must be an array');
+    } else {
+      value.services = body.services
+        .filter((s) => s && typeof s === 'object' && !Array.isArray(s) && typeof s.unit === 'string' && UNIT_NAME_RE.test(s.unit))
+        .slice(0, MAX_SERVICES)
+        .map((s) => {
+          const startedMs = typeof s.started_at === 'string' ? Date.parse(s.started_at) : NaN;
+          return {
+            unit: s.unit,
+            scope: SERVICE_SCOPES.has(s.scope) ? s.scope : 'system',
+            state: typeof s.state === 'string' && SERVICE_STATES.has(s.state) ? s.state : 'unknown',
+            sub_state: (typeof s.sub_state === 'string' && SUB_STATE_RE.test(s.sub_state)) ? s.sub_state : null,
+            memory_bytes: (isFiniteNum(s.memory_bytes) && s.memory_bytes >= 0) ? Math.floor(s.memory_bytes) : null,
+            started_at: Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : null,
+            restarts: (isFiniteNum(s.restarts) && s.restarts >= 0) ? Math.floor(s.restarts) : 0,
+          };
+        });
+    }
+  }
+
+  if (body.unproxied_model_servers != null) {
+    if (!Array.isArray(body.unproxied_model_servers)) {
+      errors.push('unproxied_model_servers must be an array');
+    } else {
+      value.unproxied_model_servers = body.unproxied_model_servers
+        .filter((u) => u && typeof u === 'object' && !Array.isArray(u) && typeof u.comm === 'string' && COMM_NAME_RE.test(u.comm))
+        .slice(0, MAX_UNPROXIED_MODEL_SERVERS)
+        .map((u) => ({
+          comm: u.comm,
+          memory_bytes: (isFiniteNum(u.memory_bytes) && u.memory_bytes >= 0) ? Math.floor(u.memory_bytes) : null,
+          unit: (typeof u.unit === 'string' && UNIT_NAME_RE.test(u.unit)) ? u.unit : null,
+        }));
+    }
+  }
+
   if (body.extra != null) {
     if (typeof body.extra !== 'object' || Array.isArray(body.extra)) errors.push('extra must be an object');
     else {
@@ -118,4 +165,5 @@ function validatePushPayload(body) {
 module.exports = {
   validatePushPayload, HOSTNAME_RE, NUMERIC_FIELDS,
   MAX_DISKS, MAX_MOUNT, MAX_EXTRA_KEYS, MAX_EXTRA_STRING, MAX_AGENT_VERSION,
+  MAX_SERVICES, MAX_UNPROXIED_MODEL_SERVERS,
 };

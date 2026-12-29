@@ -31,6 +31,7 @@ const M5 = require('../m5');
 const HTML = require('../html');
 const DB = require('../db');
 const { DEFAULTS: LIVENESS_DEFAULTS } = require('../fleet/liveness');
+const { isServiceProblem, RESTART_LOOP_THRESHOLD } = require('../fleet/service-alerts');
 const { esc, formatAge } = require('../render/util');
 const { SCHEMA_ID } = require('../contract/schema');
 
@@ -45,6 +46,7 @@ const GATEWAY_DEFAULT = process.env.HOMESERVER_GATEWAY_URL || 'http://127.0.0.1:
 const M5_PANELS = [
   { id: 'm5-overview', view: 'overview', label: 'M5 usage', source: '/ops/summary', refresh: 60, fullWidth: true },
   { id: 'm5-host-memory', view: 'host-memory', label: 'Host memory & GPU', source: 'fleet_metrics', refresh: 30, fullWidth: true },
+  { id: 'm5-services', view: 'services', label: 'Running services', source: 'fleet_metrics', refresh: 60, fullWidth: true },
   { id: 'm5-queue', view: 'queue', label: 'Jobs', source: '/ops/queue', refresh: 60, fullWidth: true },
   { id: 'm5-models', view: 'models', label: 'Models', source: '/models', refresh: 60, fullWidth: true },
 ];
@@ -176,6 +178,77 @@ function buildHostMemorySnapshot(host, row, now = Date.now()) {
   };
 }
 
+function buildServicesSnapshot(host, row, now = Date.now()) {
+  if (!row || typeof row !== 'object') {
+    return {
+      host,
+      hasPush: false,
+      hasServices: false,
+      hasUnproxied: false,
+      services: [],
+      unproxiedModelServers: [],
+    };
+  }
+  const extra = parseFleetExtra(row.extra);
+  const receivedAt = row.received_at || row.timestamp || null;
+  const receivedMs = receivedAt ? Date.parse(receivedAt) : NaN;
+  const ageS = Number.isFinite(receivedMs) ? Math.max(0, (now - receivedMs) / 1000) : null;
+  const hasServices = Array.isArray(extra.services);
+  const hasUnproxied = Array.isArray(extra.unproxied_model_servers);
+
+  const services = hasServices
+    ? extra.services
+      .filter((s) => s && typeof s === 'object' && typeof s.unit === 'string' && s.unit)
+      .map((s) => ({
+        unit: s.unit,
+        scope: s.scope === 'user' ? 'user' : 'system',
+        state: typeof s.state === 'string' && s.state ? s.state : 'unknown',
+        sub_state: typeof s.sub_state === 'string' && s.sub_state ? s.sub_state : null,
+        memory_bytes: finiteOrNull(s.memory_bytes, { min: 0 }),
+        started_at: typeof s.started_at === 'string' && Number.isFinite(Date.parse(s.started_at)) ? s.started_at : null,
+        restarts: Math.floor(finiteOrNull(s.restarts, { min: 0 }) ?? 0),
+      }))
+      .sort((a, b) => {
+        const pa = isServiceProblem(a) ? 0 : 1;
+        const pb = isServiceProblem(b) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        const ma = a.memory_bytes != null ? a.memory_bytes : -1;
+        const mb = b.memory_bytes != null ? b.memory_bytes : -1;
+        if (ma !== mb) return mb - ma;
+        return a.unit.localeCompare(b.unit);
+      })
+    : [];
+
+  const unproxiedModelServers = hasUnproxied
+    ? extra.unproxied_model_servers
+      .filter((u) => u && typeof u === 'object' && typeof u.comm === 'string' && u.comm)
+      .map((u) => ({
+        comm: u.comm,
+        memory_bytes: finiteOrNull(u.memory_bytes, { min: 0 }),
+        unit: typeof u.unit === 'string' && u.unit ? u.unit : null,
+      }))
+      .sort((a, b) => {
+        const ma = a.memory_bytes != null ? a.memory_bytes : -1;
+        const mb = b.memory_bytes != null ? b.memory_bytes : -1;
+        if (ma !== mb) return mb - ma;
+        return a.comm.localeCompare(b.comm);
+      })
+    : [];
+
+  return {
+    host,
+    hasPush: true,
+    hasServices,
+    hasUnproxied,
+    receivedAt,
+    stale: ageS != null ? ageS >= LIVENESS_DEFAULTS.staleAfterS : true,
+    ageLabel: receivedAt && Number.isFinite(receivedMs) ? formatAge(receivedAt, now) : 'unknown age',
+    restartLoopThreshold: RESTART_LOOP_THRESHOLD,
+    services,
+    unproxiedModelServers,
+  };
+}
+
 /**
  * Render one inference panel to an HTML fragment string. Mirrors the v1
  * `/api/card/m5-*` route bodies exactly, reusing the same data + render funcs.
@@ -233,6 +306,15 @@ async function renderPanel(panel, deps = {}) {
         }
       }
       return html.m5HostMemoryCard(buildHostMemorySnapshot(host, row, now), residency, now);
+    }
+
+    case 'services': {
+      const host = instanceIdOf(descriptor);
+      let row = null;
+      try {
+        row = db ? getLatestFleet(db, host) : null;
+      } catch { /* render empty state */ }
+      return html.m5ServicesCard(buildServicesSnapshot(host, row, now), now);
     }
 
     case 'queue': {

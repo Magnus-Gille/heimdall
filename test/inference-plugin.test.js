@@ -34,14 +34,14 @@ describe('inference plugin registry', () => {
 });
 
 describe('inference plugin — descriptor & snapshot', () => {
-  it('builds the M5 descriptor with the four focused operator panels', () => {
+  it('builds the M5 descriptor with the five focused operator panels', () => {
     const d = buildM5Descriptor({ gatewayUrl: 'http://m5.local:8080/', status: 'pass' });
     assert.equal(d.kind, 'inference');
     assert.equal(d.service.name, 'm5-gateway');
     assert.equal(d.service.instance_id, 'm5');
     assert.equal(d.status, 'pass');
-    assert.equal(d.panels.length, 4);
-    assert.deepEqual(d.panels.map((p) => p.view), ['overview', 'host-memory', 'queue', 'models']);
+    assert.equal(d.panels.length, 5);
+    assert.deepEqual(d.panels.map((p) => p.view), ['overview', 'host-memory', 'services', 'queue', 'models']);
     assert.ok(d.panels.every((p) => p.plugin === 'inference' && typeof p.view === 'string'));
     // trailing slash on the base must not double up in the link
     assert.equal(d.links.ledger, 'http://m5.local:8080/ledger');
@@ -59,7 +59,7 @@ describe('inference plugin — descriptor & snapshot', () => {
     assert.equal(snap.status, 'pass');
     assert.equal(snap.reachable, true);
     assert.equal(snap.source, 'plugin');
-    assert.equal(snap.descriptor.panels.length, 4);
+    assert.equal(snap.descriptor.panels.length, 5);
   });
 
   it('m5Snapshot reports unreachable / null status before any metric exists', () => {
@@ -186,6 +186,121 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('No telemetry'));
     assert.ok(html.includes('No fleet metrics received yet'));
     assert.ok(html.includes('m5'));
+  });
+
+  it('services: renders active summary, scopes, memory, uptime, restarts, and expandable details > 20', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const services = Array.from({ length: 24 }, (_, i) => ({
+      unit: `svc-${String(i).padStart(2, '0')}.service`,
+      scope: i === 0 ? 'user' : 'system',
+      state: 'active',
+      sub_state: 'running',
+      memory_bytes: (i === 0 ? 2 : 0.05) * (1024 ** 3) + (i * 1024 * 1024),
+      started_at: '2026-12-29T10:00:00.000Z',
+      restarts: i === 1 ? 2 : 0,
+    }));
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:45.000Z',
+      extra: JSON.stringify({ services, unproxied_model_servers: [] }),
+    };
+    const html = await renderPanel(panel('services'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('Running services'));
+    assert.ok(html.includes('Live · just now'));
+    assert.ok(html.includes('<strong>24</strong> active'));
+    assert.ok(html.includes('tracked memory'));
+    assert.ok(html.includes('svc-00.service'));
+    assert.ok(html.includes('usr'));
+    assert.ok(html.includes('sys'));
+    assert.ok(html.includes('2.0 GiB'));
+    assert.ok(html.includes('2h 0m'));
+    assert.ok(html.includes('Show 4 more services'));
+    assert.ok(!html.includes('role="alert"'));
+  });
+
+  it('services: shows warning banners for unproxied model servers, failed services, and restart loops and escapes HTML', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:30.000Z',
+      extra: JSON.stringify({
+        services: [
+          {
+            unit: 'ok.service',
+            scope: 'system',
+            state: 'active',
+            sub_state: 'running',
+            memory_bytes: 512 * (1024 ** 2),
+            started_at: '2026-12-29T11:00:00.000Z',
+            restarts: 0,
+          },
+          {
+            unit: '<b>loop.service</b>',
+            scope: 'user',
+            state: 'active',
+            sub_state: 'auto-restart',
+            memory_bytes: 64 * (1024 ** 2),
+            started_at: '2026-12-29T11:59:20.000Z',
+            restarts: 6,
+          },
+          {
+            unit: 'bad.service',
+            scope: 'system',
+            state: 'failed',
+            sub_state: 'failed',
+            memory_bytes: null,
+            started_at: null,
+            restarts: 1,
+          },
+        ],
+        unproxied_model_servers: [
+          { comm: 'llama-server', memory_bytes: 4 * (1024 ** 3), unit: '<script>x</script>' },
+        ],
+      }),
+    };
+    const html = await renderPanel(panel('services'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('Unproxied model server detected:'));
+    assert.ok(html.includes('llama-server'));
+    assert.ok(html.includes('4.0 GiB'));
+    assert.ok(html.includes('&lt;script&gt;x&lt;/script&gt;') && !html.includes('<script>x</script>'));
+    assert.ok(html.includes('Service failure detected:'));
+    assert.ok(html.includes('bad.service'));
+    assert.ok(html.includes('&lt;b&gt;loop.service&lt;/b&gt;') && !html.includes('<b>loop.service</b>'));
+    assert.ok(html.includes('▲ 6'));
+    assert.ok(html.indexOf('bad.service') < html.indexOf('ok.service'), 'failed services render before healthy');
+    assert.ok(html.indexOf('loop.service') < html.indexOf('ok.service'), 'restart-loop services render before healthy');
+  });
+
+  it('services: shows honest empty state when fleet push has no services yet', async () => {
+    const empty = await renderPanel(panel('services'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => null,
+    });
+    assert.ok(empty.includes('Not reported yet — update M5 fleet agent'));
+
+    const oldAgent = await renderPanel(panel('services'), {
+      db: {},
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => ({
+        hostname: 'm5',
+        received_at: '2026-12-29T11:59:30.000Z',
+        extra: JSON.stringify({ oom_kill_count: 0 }),
+      }),
+      now: Date.parse('2026-12-29T12:00:00.000Z'),
+    });
+    assert.ok(oldAgent.includes('Not reported'));
+    assert.ok(oldAgent.includes('Not reported yet — update M5 fleet agent'));
   });
 
   it('host-memory: renders resident models and calm GPU attribution from /models/residency', async () => {

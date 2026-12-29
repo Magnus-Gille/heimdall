@@ -699,6 +699,191 @@ function m5HostMemoryCard(host, residency = null, now = Date.now()) {
     ${footer}`;
 }
 
+const M5_VISIBLE_SERVICES = 20;
+
+function m5FormatServiceMem(bytes) {
+  if (bytes == null || typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes >= 1024 ** 3) return `${(bytes / (1024 ** 3)).toFixed(1)} GiB`;
+  if (bytes >= 1024 ** 2) {
+    const mib = bytes / (1024 ** 2);
+    return `${mib.toFixed(mib >= 100 ? 0 : 1)} MiB`;
+  }
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${Math.floor(bytes)} B`;
+}
+
+function m5FormatServiceUptime(startedAt, now = Date.now()) {
+  if (typeof startedAt !== 'string' || !startedAt) return '—';
+  const startMs = Date.parse(startedAt);
+  if (!Number.isFinite(startMs)) return '—';
+  const diffS = Math.max(0, Math.floor((now - startMs) / 1000));
+  if (diffS < 60) return `${diffS}s`;
+  return formatUptime(diffS);
+}
+
+function m5ServiceStateBadge(svc, restartThreshold) {
+  const state = (svc && typeof svc.state === 'string' && svc.state) ? svc.state : 'unknown';
+  const sub = (svc && typeof svc.sub_state === 'string' && svc.sub_state) ? svc.sub_state : null;
+  const restarts = (svc && typeof svc.restarts === 'number' && Number.isFinite(svc.restarts)) ? svc.restarts : 0;
+
+  if (state === 'failed' || sub === 'failed') {
+    return { cls: 'is-crit', rowCls: 'is-row-crit', glyph: '■', label: 'failed' };
+  }
+  if (sub === 'auto-restart' || restarts >= restartThreshold) {
+    const label = sub === 'auto-restart' ? 'restarting' : `${state} (loop)`;
+    return { cls: 'is-warn', rowCls: 'is-row-warn', glyph: '▲', label };
+  }
+  if (state === 'active') {
+    return { cls: 'is-ok', rowCls: '', glyph: '●', label: sub || 'active' };
+  }
+  if (state === 'activating' || state === 'reloading' || state === 'deactivating') {
+    return { cls: 'is-warn', rowCls: 'is-row-warn', glyph: '▲', label: state };
+  }
+  return { cls: 'is-muted', rowCls: '', glyph: '○', label: state };
+}
+
+function m5RenderServiceRows(items, restartThreshold, now) {
+  return items.map((s) => {
+    const badge = m5ServiceStateBadge(s, restartThreshold);
+    const scopeLabel = s.scope === 'user' ? 'usr' : 'sys';
+    const restarts = typeof s.restarts === 'number' && Number.isFinite(s.restarts) ? Math.floor(s.restarts) : 0;
+    const restartsCls = restarts >= restartThreshold ? 'is-crit' : (restarts > 0 ? 'is-warn' : '');
+    const restartsText = restarts >= restartThreshold ? `▲ ${restarts}` : String(restarts);
+    return `<tr class="m5-svc-row${badge.rowCls ? ` ${badge.rowCls}` : ''}">
+      <td class="m5-svc-unit">${esc(s.unit)}</td>
+      <td class="m5-svc-scope">${esc(scopeLabel)}</td>
+      <td><span class="m5-svc-state ${badge.cls}"><span aria-hidden="true">${badge.glyph}</span>${esc(badge.label)}</span></td>
+      <td class="is-num">${esc(m5FormatServiceMem(s.memory_bytes))}</td>
+      <td class="is-num">${esc(m5FormatServiceUptime(s.started_at, now))}</td>
+      <td class="is-num m5-svc-restarts${restartsCls ? ` ${restartsCls}` : ''}">${esc(restartsText)}</td>
+    </tr>`;
+  }).join('');
+}
+
+function m5ServicesCard(snapshot, now = Date.now()) {
+  const hostName = (snapshot && snapshot.host) || 'm5';
+  const threshold = (snapshot && Number.isFinite(snapshot.restartLoopThreshold))
+    ? snapshot.restartLoopThreshold
+    : 5;
+  const unproxied = (snapshot && Array.isArray(snapshot.unproxiedModelServers))
+    ? snapshot.unproxiedModelServers
+    : [];
+  const unproxiedBanner = unproxied.length > 0
+    ? (() => {
+      const items = unproxied.map((u) => {
+        const meta = [];
+        if (u.unit) meta.push(u.unit);
+        if (u.memory_bytes != null) meta.push(m5FormatServiceMem(u.memory_bytes));
+        return meta.length ? `<code>${esc(u.comm)}</code> (${esc(meta.join(', '))})` : `<code>${esc(u.comm)}</code>`;
+      }).join(', ');
+      return `<div class="m5-svc-banner is-crit" role="alert"><span aria-hidden="true">■</span> <strong>Unproxied model server detected:</strong> ${items} — running outside the managed model proxy.</div>`;
+    })()
+    : '';
+
+  if (!snapshot || !snapshot.hasPush) {
+    return `<div class="m5-host-head">
+        <h3>Running services</h3>
+        <span class="m5-host-pill is-stale"><span aria-hidden="true">?</span> No telemetry</span>
+      </div>
+      <div class="m5-note">Not reported yet — update M5 fleet agent (no fleet metrics received yet for <code>${esc(hostName)}</code>).</div>`;
+  }
+
+  const stale = snapshot.stale === true;
+  const ageLabel = snapshot.ageLabel || 'just now';
+  const freshnessPill = !snapshot.hasServices
+    ? '<span class="m5-host-pill is-stale"><span aria-hidden="true">?</span> Not reported</span>'
+    : (stale
+      ? `<span class="m5-host-pill is-warn"><span aria-hidden="true">▲</span> Stale · ${esc(ageLabel)}</span>`
+      : `<span class="m5-host-pill is-ok"><span aria-hidden="true">●</span> Live · ${esc(ageLabel)}</span>`);
+
+  if (!snapshot.hasServices) {
+    return `<div class="m5-host-head">
+        <h3>Running services</h3>
+        ${freshnessPill}
+      </div>
+      ${unproxiedBanner}
+      <div class="m5-note">Not reported yet — update M5 fleet agent to collect systemd services from <code>${esc(hostName)}</code>.</div>`;
+  }
+
+  const services = Array.isArray(snapshot.services) ? snapshot.services : [];
+  const activeCount = services.filter((s) => s.state === 'active').length;
+  const failedServices = services.filter((s) => s.state === 'failed' || s.sub_state === 'failed');
+  const loopingServices = services.filter((s) => (
+    s.state !== 'failed' && s.sub_state !== 'failed'
+    && (s.sub_state === 'auto-restart' || (typeof s.restarts === 'number' && s.restarts >= threshold))
+  ));
+  const totalMemBytes = services.reduce(
+    (sum, s) => sum + (typeof s.memory_bytes === 'number' && Number.isFinite(s.memory_bytes) ? s.memory_bytes : 0),
+    0
+  );
+  const hasAnyMem = services.some((s) => typeof s.memory_bytes === 'number' && Number.isFinite(s.memory_bytes));
+
+  const problemBanners = [];
+  if (failedServices.length > 0 || loopingServices.length > 0) {
+    const isCrit = failedServices.length > 0;
+    const parts = [];
+    if (failedServices.length > 0) {
+      parts.push(`${failedServices.length} failed (${failedServices.slice(0, 4).map((s) => `<code>${esc(s.unit)}</code>`).join(', ')}${failedServices.length > 4 ? ` +${failedServices.length - 4}` : ''})`);
+    }
+    if (loopingServices.length > 0) {
+      parts.push(`${loopingServices.length} restart loop${loopingServices.length === 1 ? '' : 's'} (${loopingServices.slice(0, 4).map((s) => `<code>${esc(s.unit)}</code>`).join(', ')}${loopingServices.length > 4 ? ` +${loopingServices.length - 4}` : ''})`);
+    }
+    const glyph = isCrit ? '■' : '▲';
+    const heading = isCrit ? 'Service failure detected:' : 'Service restart loop detected:';
+    problemBanners.push(`<div class="m5-svc-banner${isCrit ? ' is-crit' : ''}" role="alert"><span aria-hidden="true">${glyph}</span> <strong>${heading}</strong> ${parts.join(' · ')}</div>`);
+  }
+
+  const summaryParts = [
+    `<span><strong>${esc(String(activeCount))}</strong> active</span>`,
+    `<span><strong>${esc(hasAnyMem ? m5FormatServiceMem(totalMemBytes) : '—')}</strong> tracked memory</span>`,
+  ];
+  if (failedServices.length > 0) {
+    summaryParts.push(`<span class="is-crit">■ ${esc(String(failedServices.length))} failed</span>`);
+  }
+  if (loopingServices.length > 0) {
+    summaryParts.push(`<span class="is-warn">▲ ${esc(String(loopingServices.length))} looping</span>`);
+  }
+  if (services.length >= 60) {
+    summaryParts.push('<span>top 60 shown</span>');
+  }
+
+  const headRow = '<thead><tr><th>Unit</th><th>Scope</th><th>State</th><th class="is-num">Memory</th><th class="is-num">Uptime</th><th class="is-num">Restarts</th></tr></thead>';
+  const topServices = services.slice(0, M5_VISIBLE_SERVICES);
+  const restServices = services.slice(M5_VISIBLE_SERVICES);
+
+  const tableHtml = services.length === 0
+    ? '<div class="m5-note">No active or failed systemd services reported.</div>'
+    : `<div class="m5-svc-table-wrap">
+        <table class="m5-svc-table">
+          ${headRow}
+          <tbody>${m5RenderServiceRows(topServices, threshold, now)}</tbody>
+        </table>
+      </div>
+      ${restServices.length > 0 ? `<details class="m5-svc-more">
+        <summary>Show ${esc(String(restServices.length))} more service${restServices.length === 1 ? '' : 's'}</summary>
+        <div class="m5-svc-table-wrap">
+          <table class="m5-svc-table">
+            ${headRow}
+            <tbody>${m5RenderServiceRows(restServices, threshold, now)}</tbody>
+          </table>
+        </div>
+      </details>` : ''}`;
+
+  const footer = snapshot.receivedAt
+    ? `<div class="m5-usage-foot">Systemd metadata only (no command lines or args) · fleet telemetry from <code>${esc(hostName)}</code> · updated ${esc(ageLabel)}</div>`
+    : '';
+
+  return `<div class="m5-host-head">
+      <h3>Running services</h3>
+      ${freshnessPill}
+    </div>
+    ${unproxiedBanner}
+    ${problemBanners.join('')}
+    <div class="m5-svc-summary">${summaryParts.join('')}</div>
+    ${tableHtml}
+    ${footer}`;
+}
+
 // usage: summarizeUsageMetrics() output | null; error: optional string.
 // Renders aggregate totals + a per-model usage table + admission/rate-limit/outcome breakdowns.
 // CONTENT-BLIND: every value comes from the gateway's aggregate /metrics (no per-user/content).
@@ -1493,6 +1678,7 @@ module.exports = {
   m5QueueCard,
   m5OverviewCard,
   m5HostMemoryCard,
+  m5ServicesCard,
   m5UsageCard,
   huginTasksCard,
   taskHistoryCard,
