@@ -330,8 +330,12 @@ async function collectServiceDrift(db, options = {}) {
         const healthStart = Date.now();
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 5000);
-        const resp = await fetchImpl(svc.health_url, { signal: controller.signal });
-        clearTimeout(timeout);
+        let resp;
+        try {
+          resp = await fetchImpl(svc.health_url, { signal: controller.signal });
+        } finally {
+          clearTimeout(timeout);
+        }
         healthLatencyMs = Date.now() - healthStart;
         healthStatus = resp.ok ? 'healthy' : 'unhealthy';
         healthReason = resp.ok ? null : `HTTP ${resp.status}`;
@@ -372,11 +376,14 @@ async function collectServiceDrift(db, options = {}) {
         } else {
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 5000);
-          const resp = await fetchImpl(svc.health_url, { signal: controller.signal });
-          clearTimeout(timeout);
-          healthResponseOk = resp.ok;
-          healthResponseStatus = resp.status;
-          health = await resp.json();
+          try {
+            const resp = await fetchImpl(svc.health_url, { signal: controller.signal });
+            healthResponseOk = resp.ok;
+            healthResponseStatus = resp.status;
+            health = await resp.json();
+          } finally {
+            clearTimeout(timeout);
+          }
         }
         healthLatencyMs = Date.now() - healthStart;
         const healthOutcome = healthResponseOk
@@ -384,7 +391,7 @@ async function collectServiceDrift(db, options = {}) {
           : { status: 'unhealthy', reason: `HTTP ${healthResponseStatus}` };
         healthStatus = healthOutcome.status;
         healthReason = healthOutcome.reason;
-        deployed = health.version || health.commit || health.git_version || 'ok';
+        deployed = (health && typeof health === 'object' ? (health.version || health.commit || health.git_version) : null) || 'ok';
       } catch {
         healthStatus = 'unreachable';
         healthReason = 'health endpoint probe failed';

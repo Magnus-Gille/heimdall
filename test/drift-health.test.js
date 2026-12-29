@@ -112,3 +112,53 @@ test('collectServiceDrift preserves remote HTTP 200 status-ok success', async ()
     db.close();
   }
 });
+
+test('collectServiceDrift preserves malformed status when /health returns JSON null', async () => {
+  const db = openDatabase(':memory:');
+  try {
+    const results = await collectServiceDrift(db, {
+      services: [{ name: 'null-json-fixture', host: 'control-node', health_url: 'http://null-json-fixture/health' }],
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => null,
+      }),
+    });
+    assert.equal(results.length, 1);
+    assert.equal(results[0].health_status, 'malformed');
+    assert.equal(results[0].health_reason, 'health response was not an object');
+    assert.equal(results[0].deployed_commit, 'ok');
+  } finally {
+    db.close();
+  }
+});
+
+test('collectServiceDrift clears abort timers in finally when fetch or json() throws', async () => {
+  const db = openDatabase(':memory:');
+  const origSetTimeout = global.setTimeout;
+  const origClearTimeout = global.clearTimeout;
+  const cleared = [];
+  let nextId = 1000;
+  global.setTimeout = () => nextId++;
+  global.clearTimeout = (id) => { cleared.push(id); };
+  try {
+    await collectServiceDrift(db, {
+      services: [
+        { name: 'static-throw', host: 'control-node', type: 'static', health_url: 'http://static-throw/' },
+        { name: 'json-fetch-throw', host: 'control-node', health_url: 'http://json-fetch-throw/health' },
+        { name: 'json-parse-throw', host: 'control-node', health_url: 'http://json-parse-throw/health' },
+      ],
+      fetch: async (url) => {
+        if (url.includes('json-parse-throw')) {
+          return { ok: true, status: 200, json: async () => { throw new SyntaxError('bad json'); } };
+        }
+        throw new Error('network boom');
+      },
+    });
+    assert.deepEqual(cleared, [1000, 1001, 1002]);
+  } finally {
+    global.setTimeout = origSetTimeout;
+    global.clearTimeout = origClearTimeout;
+    db.close();
+  }
+});
