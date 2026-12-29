@@ -39,6 +39,14 @@
       "local_path": "registries/heimdall/slots.json",
       "source_git_blob": "cff86c0796b2a2a2f507c606d5560e1ee1ec6bd3",
       "sha256": "9ba53158346012bacf3a1ce970f5cde2b5ed807aba755a45170cb7be153d2e4f"
+    },
+    {
+      "repository": "Magnus-Gille/grimnir",
+      "revision": "9c52c28262babb054c3c7bb18c3d70d8785c3e1a",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/grimnir/slots.json",
+      "source_git_blob": "e0a1ebb9af89b6930db96ab185be47da76b2e923",
+      "sha256": "b4d9207a59732ccfb9a82b0fee5e5be0b990498534919b54ae087111181d552b"
     }
   ]
 }
