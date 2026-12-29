@@ -130,7 +130,15 @@ function roundScopes(view) {
   const withSlot = allColumns.filter((c) => c.slot);
   const activeColumns = withSlot.filter((c) => !(c.slot.status === 'unsupported' && (!c.slot.series || c.slot.series.length === 0)));
   const columns = activeColumns.length ? activeColumns : allColumns;
-  const rackCols = columns.length <= 5 ? String(columns.length) : 'many';
+  const coreColumns = columns.filter((c) => !c.metric.custom);
+  const customColumns = columns.filter((c) => c.metric.custom);
+  // Keep the primary 5-gauge top row uncrowded when a repo adds custom quality
+  // metrics on top of the core set; render custom metrics in a secondary strip
+  // below (omitted entirely for repos that do not emit custom metrics).
+  const splitSecondary = columns.length > 5 && coreColumns.length > 0 && customColumns.length > 0;
+  const primaryColumns = splitSecondary ? coreColumns : columns;
+  const secondaryColumns = splitSecondary ? customColumns : [];
+  const colsAttr = (list) => (list.length <= 5 ? String(list.length) : 'many');
   const to = Date.parse(view.period.asOf);
   const from = Number.isFinite(Date.parse(view.period.since)) ? Date.parse(view.period.since) : to - view.period.requestedDays * 86400000;
   // Zoom to retained evidence: a year is requested more often than it exists.
@@ -139,11 +147,14 @@ function roundScopes(view) {
   const kept = Object.fromEntries(['module', 'cohort'].map((k) => [k, view.filters[k]]).filter(([, v]) => v && v !== 'all'));
   const q = (over) => `/code-health?${new URLSearchParams({ repo: view.repository.name, days: String(view.period.requestedDays), ...(over.repo ? {} : kept), ...over })}`.replace(/&/g, '&amp;');
   const key = (href, label, on, aria) => `<a class="rkey" href="${href}" aria-label="${esc(aria)}"${on ? ' aria-current="true"' : ''}>${esc(label)}</a>`;
+  const secondaryRack = secondaryColumns.length
+    ? `\n    <section class="ch-extra" aria-label="Additional quality metrics"><h2 class="disp ch-extra-h">Additional quality metrics</h2><div class="rack is-secondary" data-cols="${colsAttr(secondaryColumns)}">${secondaryColumns.map((c, i) => scope(c.metric, c.slot, win, i)).join('')}</div></section>`
+    : '';
   return `<div class="ch-top"><h1 class="disp">${esc(view.repository.name)}</h1>
       <div class="kset" role="group" aria-label="Repository">${(view.repositories || []).map((r) => key(q({ repo: r.name }), r.short, r.name === view.repository.name, r.label)).join('')}</div>
       <div class="kset" role="group" aria-label="Period">${view.filters.periods.map((d) => key(q({ days: String(d) }), `${d}D`, d === view.period.requestedDays, `${d} days`)).join('')}</div></div>
     ${areas.length > 1 ? `<nav class="opts ch-areas" aria-label="Code area"><span>area</span>${areas.map((a) => `<a class="opt" href="${q({ module: a })}"${a === area ? ' aria-current="true"' : ''}>${esc(a)}</a>`).join('')}</nav>` : ''}
-    <div class="rack" data-cols="${rackCols}">${columns.map((c, i) => scope(c.metric, c.slot, win, i)).join('')}</div>
+    <div class="rack" data-cols="${colsAttr(primaryColumns)}">${primaryColumns.map((c, i) => scope(c.metric, c.slot, win, i)).join('')}</div>${secondaryRack}
     <div class="duo">${revisionLog(view, columns, areas.length > 1 ? area : null)}${opinionLog(view.subjective)}</div>`;
 }
 
