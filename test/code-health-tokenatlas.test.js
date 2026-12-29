@@ -146,11 +146,19 @@ function tokenatlasBundle({ runRefSuffix = 'complexity', runIdValue = RUN_ID, at
 const provenance = { repositoryOwner: 'Magnus-Gille', repositoryName: 'tokenatlas', headSha: SHA, runId: RUN_ID, attempt: 1 };
 
 describe('tokenatlas code-health registration', () => {
-  it('is registered with five slots and master as its default branch', () => {
+  it('is registered with nine slots (5 core + 4 custom) and master as its default branch', () => {
     const source = REPOSITORIES.find((item) => item.name === 'tokenatlas');
     assert.equal(source.workflowPath, '.github/workflows/code-health.yml');
     assert.equal(sourceBranch(source), 'master');
-    assert.equal(EXPECTED_SLOTS.get('tokenatlas').slots.length, 5);
+    const slots = EXPECTED_SLOTS.get('tokenatlas').slots;
+    assert.equal(slots.length, 9);
+    const customNames = slots.filter((s) => s.custom === true).map((s) => s.metric);
+    assert.deepEqual(customNames, [
+      'silent_except_count',
+      'type_annotation_coverage',
+      'module_boundary_debt',
+      'non_python_surface_health',
+    ]);
   });
 
   it('keeps main as the default branch of the other repositories', () => {
@@ -211,5 +219,102 @@ describe('tokenatlas artifact admission', () => {
 
   it('rejects GitHub run evidence that names a different attempt than the authenticated run', async () => {
     await assert.rejects(parseObjectiveArtifact(tokenatlasBundle({ attemptValue: 2 }), provenance), /GitHub run evidence is not bound to the authenticated workflow run/);
+  });
+
+  it('admits the 4 tokenatlas custom metrics in custom_metrics bound to ref:github-run-<id>-attempt-<n>', async () => {
+    const customRunRef = `ref:github-run-${RUN_ID}-attempt-1`;
+    const digest = (c) => ({ algorithm: 'sha256', value: c.repeat(64) });
+    const baseMetrics = {
+      complex_functions: {
+        slot_ref: 'ref:slot-complex-functions', status: 'measured', observed_at: NOW, unit: 'functions',
+        source: {
+          run_ref: `ref:collection-gha-${RUN_ID}-attempt-1-complexity`, attempt: 1,
+          tool: { name: 'python-ast-complexity', version: 'ast-3.12' },
+          language: 'python', platform: 'linux-x64', feature_refs: [], metric_version: 'objective-metrics-v1',
+          scope_version: 'py-package-functions-v1', config_digest: digest('a'), scope_digest: digest('b'),
+        },
+        population: { included_refs: ['ref:inventory-python-functions'], excluded_refs: [] },
+        payload: { algorithm: 'cyclomatic-complexity-v1', threshold: 15, eligible_functions: 100, above_threshold_functions: 7 },
+        reason: null,
+      },
+    };
+    for (const [metric, slotRef, unit] of SLOTS) {
+      baseMetrics[metric] = { slot_ref: slotRef, status: 'unknown', reason: 'not-collected', observed_at: NOW, unit, source: null, population: null, payload: null };
+    }
+    const customMetrics = {
+      silent_except_count: {
+        slot_ref: 'ref:slot-silent-except-count', status: 'measured', observed_at: NOW, unit: 'handlers',
+        source: {
+          run_ref: customRunRef, attempt: 1, tool: { name: 'python-ast-excepts', version: 'ast-3.12' },
+          language: 'python', platform: 'linux-x64', feature_refs: [], metric_version: 'custom-v1',
+          scope_version: 'py-package-excepts-v1', config_digest: digest('e'), scope_digest: digest('f'),
+        },
+        population: { included_refs: ['ref:inventory-python-functions'], excluded_refs: [] },
+        payload: { value: 12 },
+        reason: null,
+      },
+      type_annotation_coverage: {
+        slot_ref: 'ref:slot-type-annotation-coverage', status: 'measured', observed_at: NOW, unit: 'functions',
+        source: {
+          run_ref: customRunRef, attempt: 1, tool: { name: 'python-ast-annotations', version: 'ast-3.12' },
+          language: 'python', platform: 'linux-x64', feature_refs: [], metric_version: 'custom-v1',
+          scope_version: 'py-package-annotations-v1', config_digest: digest('e'), scope_digest: digest('f'),
+        },
+        population: { included_refs: ['ref:inventory-python-functions'], excluded_refs: [] },
+        payload: { value: 85, denominator: 100 },
+        reason: null,
+      },
+      module_boundary_debt: {
+        slot_ref: 'ref:slot-module-boundary-debt', status: 'measured', observed_at: NOW, unit: 'findings',
+        source: {
+          run_ref: customRunRef, attempt: 1, tool: { name: 'python-ast-boundaries', version: 'ast-3.12' },
+          language: 'python', platform: 'linux-x64', feature_refs: [], metric_version: 'custom-v1',
+          scope_version: 'py-package-boundaries-v1', config_digest: digest('e'), scope_digest: digest('f'),
+        },
+        population: { included_refs: ['ref:inventory-python-functions'], excluded_refs: [] },
+        payload: { value: 4 },
+        reason: null,
+      },
+      non_python_surface_health: {
+        slot_ref: 'ref:slot-non-python-surface-health', status: 'measured', observed_at: NOW, unit: 'functions',
+        source: {
+          run_ref: customRunRef, attempt: 1, tool: { name: 'js-ts-complexity', version: '1.0' },
+          language: 'javascript', platform: 'linux-x64', feature_refs: [], metric_version: 'custom-v1',
+          scope_version: 'js-ts-surface-functions-v1', config_digest: digest('e'), scope_digest: digest('f'),
+        },
+        population: { included_refs: ['ref:inventory-python-functions'], excluded_refs: [] },
+        payload: { value: 3 },
+        reason: null,
+      },
+    };
+    const refs = {
+      'ref:slot-complex-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+      'ref:slot-silent-except-count': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+      'ref:slot-type-annotation-coverage': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+      'ref:slot-module-boundary-debt': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+      'ref:slot-non-python-surface-health': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+      'ref:inventory-python-functions': { kind: 'artifact-file', path: 'evidence/complexity.json' },
+      [`ref:collection-gha-${RUN_ID}-attempt-1-complexity`]: { kind: 'github-run', run_id: RUN_ID, attempt: 1 },
+      [customRunRef]: { kind: 'github-run', run_id: RUN_ID, attempt: 1 },
+    };
+    for (const [, slotRef] of SLOTS) refs[slotRef] = { kind: 'artifact-file', path: 'evidence/complexity.json' };
+    const bundle = zipStored([
+      ['manifest.json', JSON.stringify({
+        contract_version: '1.0', repo_owner: 'Magnus-Gille', repo_name: 'tokenatlas', commit_sha: SHA,
+        snapshots: ['snapshots/objective.json'], evidence_index: 'evidence-index.json',
+      })],
+      ['evidence-index.json', JSON.stringify({ version: '1.0', refs })],
+      ['snapshots/objective.json', JSON.stringify({
+        contract_version: '1.0', snapshot_id: `ref:snap-20261229-${SHA.slice(0, 8)}-${RUN_ID}-1`,
+        supersedes_ref: null, correction_ref: null, repository: { owner: 'Magnus-Gille', name: 'tokenatlas' },
+        commit: SHA, observed_at: NOW, metrics: baseMetrics, custom_metrics: customMetrics,
+      })],
+      ['evidence/complexity.json', JSON.stringify({ algorithm: 'cyclomatic-complexity-v1', threshold: 15, files: 3, eligible_functions: 100, above_threshold_functions: 7 })],
+    ]);
+    const parsed = await parseObjectiveArtifact(bundle, provenance);
+    assert.equal(parsed.snapshots[0].custom_metrics.silent_except_count.status, 'measured');
+    assert.equal(parsed.snapshots[0].custom_metrics.type_annotation_coverage.status, 'measured');
+    assert.equal(parsed.snapshots[0].custom_metrics.module_boundary_debt.status, 'measured');
+    assert.equal(parsed.snapshots[0].custom_metrics.non_python_surface_health.status, 'measured');
   });
 });
