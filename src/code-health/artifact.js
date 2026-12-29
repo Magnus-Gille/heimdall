@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { EXPECTED_SLOTS, sourceForRepository } = require('./registry');
 const { loadContract } = require('./contract');
+const { stripCustomMetrics, validateCustomMetrics } = require('./custom-metrics');
 
 const LIMITS = Object.freeze({
   archiveBytes: 25 * 1024 * 1024,
@@ -391,9 +392,12 @@ async function parseObjectiveArtifact(bytes, provenance) {
     if (![...allowedFiles].some((name) => name.startsWith(prefix))) throw new Error('artifact contains an unknown directory');
   }
   const contract = await loadContract();
+  const expectedRepo = EXPECTED_SLOTS.get(repository.name);
   for (const snapshot of snapshots) {
-    const validation = contract.validateObjective(contract.objectiveSchema, snapshot);
+    const validation = contract.validateObjective(contract.objectiveSchema, stripCustomMetrics(snapshot));
     if (!validation.valid) throw new Error('objective snapshot failed frozen contract validation');
+    const customValidation = validateCustomMetrics(snapshot, expectedRepo, provenance);
+    if (!customValidation.valid) throw new Error('objective snapshot custom metrics failed validation');
   }
   return { archive, manifest, evidenceIndex, snapshots, repository, pinnedSource };
 }

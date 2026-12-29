@@ -5,6 +5,7 @@ const { loadContract } = require('./contract');
 const { EXPECTED_SLOTS } = require('./registry');
 const { canonical } = require('./artifact');
 const { REJECTION_REASONS } = require('./collection-status');
+const { stripCustomMetrics, currentCustomMetricStatus, customSeriesKey } = require('./custom-metrics');
 
 const OBJECTIVE_RETENTION_MONTHS = 6;
 // A rejected run is retried, and its row refreshed, on every cycle while it is
@@ -218,12 +219,15 @@ async function admitObjectiveArtifact(db, parsed, provenance, nowValue = new Dat
   const correctionContext = loadCorrectionContext(db, owner, name, now, incoming.map((entry) => entry.snapshot));
   const validation = contract.validateObjectiveSeries(
     contract.objectiveSchema,
-    incoming.map((entry) => entry.snapshot),
-    { context: correctionContext },
+    incoming.map((entry) => stripCustomMetrics(entry.snapshot)),
+    { context: correctionContext.map(stripCustomMetrics) },
   );
   if (!validation.valid) throw new Error('objective series failed frozen correction validation');
   const registered = EXPECTED_SLOTS.get(name).slots;
-  const reported = new Set(snapshots.flatMap((snapshot) => Object.values(snapshot.metrics).map((metric) => metric.slot_ref)));
+  const reported = new Set(snapshots.flatMap((snapshot) => [
+    ...Object.values(snapshot.metrics),
+    ...Object.values(snapshot.custom_metrics ?? {}),
+  ].map((metric) => metric.slot_ref)));
   const omitted = registered.filter((slot) => !reported.has(slot.slot_ref));
   const artifactSha = parsed.archive.sha256;
   const runCreatedAt = isoNow(provenance.artifactCreatedAt);
@@ -360,6 +364,7 @@ async function getObjectiveHistory(db, {
   const contract = await loadContract();
   const bySlot = new Map(expected.slots.map((slot) => [slot.slot_ref, []]));
   for (const { row, snapshot } of snapshots) {
+    const coreSnapshot = stripCustomMetrics(snapshot);
     for (const [metricName, metric] of Object.entries(snapshot.metrics)) {
       const points = bySlot.get(metric.slot_ref);
       if (!points) continue;
@@ -375,7 +380,7 @@ async function getObjectiveHistory(db, {
         commit: snapshot.commit,
         metric: metricName,
         status: metric.status,
-        current_status: currentStatus(contract, contract.objectiveSchema, snapshot, metricName, asOf),
+        current_status: currentStatus(contract, contract.objectiveSchema, coreSnapshot, metricName, asOf),
         unit: metric.unit,
         language: metric.source?.language ?? null,
         platform: metric.source?.platform ?? null,
@@ -385,12 +390,47 @@ async function getObjectiveHistory(db, {
         scope_digest: metric.source?.scope_digest?.value ?? null,
         metric_version: metric.source?.metric_version ?? null,
         scope_version: metric.source?.scope_version ?? null,
-        series_key: metric.status === 'measured' ? contract.seriesKey(contract.objectiveSchema, snapshot, metricName) : null,
+        series_key: metric.status === 'measured' ? contract.seriesKey(contract.objectiveSchema, coreSnapshot, metricName) : null,
         payload: metric.payload,
         reason: metric.reason,
         prior_snapshot_ref: metric.prior_snapshot_ref ?? null,
         superseded: superseded.has(snapshot.snapshot_id),
       });
+    }
+    if (snapshot.custom_metrics && typeof snapshot.custom_metrics === 'object') {
+      for (const [metricName, metric] of Object.entries(snapshot.custom_metrics)) {
+        const points = bySlot.get(metric.slot_ref);
+        const registeredSlot = expected.byRef.get(metric.slot_ref);
+        if (!points || !registeredSlot?.custom) continue;
+        points.push({
+          kind: 'snapshot',
+          snapshot_id: snapshot.snapshot_id,
+          supersedes_ref: snapshot.supersedes_ref,
+          correction_ref: snapshot.correction_ref,
+          observed_at: metric.observed_at,
+          collected_at: row.collected_at,
+          source_run_id: row.source_run_id,
+          source_attempt: row.source_attempt,
+          commit: snapshot.commit,
+          metric: metricName,
+          status: metric.status,
+          current_status: currentCustomMetricStatus(metric, registeredSlot, asOf),
+          unit: metric.unit,
+          language: metric.source?.language ?? null,
+          platform: metric.source?.platform ?? null,
+          feature_refs: metric.source?.feature_refs ?? [],
+          tool: metric.source?.tool ? { name: metric.source.tool.name, version: metric.source.tool.version } : null,
+          config_digest: metric.source?.config_digest?.value ?? null,
+          scope_digest: metric.source?.scope_digest?.value ?? null,
+          metric_version: metric.source?.metric_version ?? null,
+          scope_version: metric.source?.scope_version ?? null,
+          series_key: metric.status === 'measured' ? customSeriesKey(snapshot, metricName, metric) : null,
+          payload: metric.payload,
+          reason: metric.reason,
+          prior_snapshot_ref: metric.prior_snapshot_ref ?? null,
+          superseded: superseded.has(snapshot.snapshot_id),
+        });
+      }
     }
   }
   for (const gap of gaps) {

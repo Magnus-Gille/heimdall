@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isCoreMetric, isValidCustomMetricId, normalizeCustomSlotMeta } = require('./custom-metrics');
 
 const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
@@ -45,9 +46,9 @@ function verifyFiles(root, provenance, expectedManifestSha256) {
 function assertUniqueSlots(slots, repository) {
   const slotRefs = new Set();
   for (const slot of slots) {
-    if (!slot || typeof slot.slot_ref !== 'string' || typeof slot.metric !== 'string'
-      || !['complex_functions', 'unused_candidates', 'coverage', 'ci_first_attempt', 'confirmed_regressions'].includes(slot.metric)
-      || slotRefs.has(slot.slot_ref)) {
+    const validMetric = slot && typeof slot.metric === 'string'
+      && (isCoreMetric(slot.metric) || (slot.custom === true && isValidCustomMetricId(slot.metric)));
+    if (!slot || typeof slot.slot_ref !== 'string' || !validMetric || slotRefs.has(slot.slot_ref)) {
       throw new Error(`invalid or duplicate expected slot in ${repository.owner}/${repository.name}`);
     }
     slotRefs.add(slot.slot_ref);
@@ -55,24 +56,60 @@ function assertUniqueSlots(slots, repository) {
   if (!slots.length) throw new Error(`empty expected slot registry in ${repository.owner}/${repository.name}`);
 }
 
+function normalizeSlotEntry(metric, rawSlot, { scope = null, customDefs = null } = {}) {
+  const base = {
+    slot_ref: rawSlot.slot_ref,
+    metric,
+    ...(scope ? { scope } : {}),
+    language: rawSlot.language,
+    platform: rawSlot.platform,
+    feature_refs: Array.isArray(rawSlot.feature_refs) ? rawSlot.feature_refs : [],
+    scope_version: rawSlot.scope_version,
+    metric_version: rawSlot.metric_version ?? null,
+    freshness_ms: rawSlot.freshness_hours != null
+      ? rawSlot.freshness_hours * 60 * 60 * 1000
+      : rawSlot.freshness_days * 24 * 60 * 60 * 1000,
+  };
+  if (isCoreMetric(metric)) return base;
+  if (!isValidCustomMetricId(metric)) {
+    throw new Error(`invalid custom metric identifier: ${metric}`);
+  }
+  const defaults = customDefs && typeof customDefs === 'object' ? customDefs[metric] : null;
+  return { ...base, ...normalizeCustomSlotMeta(rawSlot, defaults) };
+}
+
+function normalizeFlatSlots(registry, repository) {
+  if (registry.repository?.owner !== repository.owner || registry.repository?.name !== repository.name || registry.contract_version !== '1.0'
+    || !Array.isArray(registry.slots)) {
+    throw new Error(`${repository.name} slot registry identity is invalid`);
+  }
+  const slots = registry.slots.map((slot) => normalizeSlotEntry(slot.metric, slot, { customDefs: registry.custom_metrics }));
+  assertUniqueSlots(slots, repository);
+  return slots;
+}
+
+function normalizeScopedSlots(registry, repository) {
+  if (registry.repository?.owner !== repository.owner || registry.repository?.name !== repository.name || registry.contract_version !== '1.0'
+    || !Array.isArray(registry.scopes)) {
+    throw new Error(`${repository.name} producer registry identity is invalid`);
+  }
+  const slots = [];
+  for (const scope of registry.scopes) {
+    if (!scope || typeof scope.name !== 'string' || !scope.slots || typeof scope.slots !== 'object' || Array.isArray(scope.slots)) {
+      throw new Error(`${repository.name} scope registry is malformed`);
+    }
+    for (const [metric, slot] of Object.entries(scope.slots)) {
+      slots.push(normalizeSlotEntry(metric, slot, { scope: scope.name, customDefs: registry.custom_metrics }));
+    }
+  }
+  assertUniqueSlots(slots, repository);
+  return slots;
+}
+
 // Registries with one unscoped slot per metric (`<repo>/slots.json`).
 function loadFlatSlots(repository) {
   const registry = readJson(path.join(REGISTRY_ROOT, repository.name, 'slots.json'));
-  if (registry.repository?.owner !== repository.owner || registry.repository?.name !== repository.name || registry.contract_version !== '1.0') {
-    throw new Error(`${repository.name} slot registry identity is invalid`);
-  }
-  const slots = registry.slots.map((slot) => ({
-    slot_ref: slot.slot_ref,
-    metric: slot.metric,
-    language: slot.language,
-    platform: slot.platform,
-    feature_refs: [],
-    scope_version: slot.scope_version,
-    metric_version: null,
-    freshness_ms: slot.freshness_hours != null ? slot.freshness_hours * 60 * 60 * 1000 : slot.freshness_days * 24 * 60 * 60 * 1000,
-  }));
-  assertUniqueSlots(slots, repository);
-  return slots;
+  return normalizeFlatSlots(registry, repository);
 }
 
 function loadExpectedSlots() {
@@ -99,28 +136,7 @@ function loadExpectedSlots() {
   const grimnirSlots = loadFlatSlots(REPOSITORIES[5]);
 
   const saga = readJson(path.join(REGISTRY_ROOT, 'sagascript/code-health-producer-v1.json'));
-  if (saga.repository?.owner !== 'Magnus-Gille' || saga.repository?.name !== 'sagascript' || saga.contract_version !== '1.0'
-    || !Array.isArray(saga.scopes)) throw new Error('sagascript producer registry identity is invalid');
-  const sagaSlots = [];
-  for (const scope of saga.scopes) {
-    if (!scope || typeof scope.name !== 'string' || !scope.slots || typeof scope.slots !== 'object' || Array.isArray(scope.slots)) {
-      throw new Error('sagascript scope registry is malformed');
-    }
-    for (const [metric, slot] of Object.entries(scope.slots)) {
-      sagaSlots.push({
-        slot_ref: slot.slot_ref,
-        metric,
-        scope: scope.name,
-        language: slot.language,
-        platform: slot.platform,
-        feature_refs: slot.feature_refs,
-        scope_version: slot.scope_version,
-        metric_version: slot.metric_version,
-        freshness_ms: slot.freshness_hours != null ? slot.freshness_hours * 60 * 60 * 1000 : slot.freshness_days * 24 * 60 * 60 * 1000,
-      });
-    }
-  }
-  assertUniqueSlots(sagaSlots, REPOSITORIES[1]);
+  const sagaSlots = normalizeScopedSlots(saga, REPOSITORIES[1]);
 
   const byRepository = new Map([
     ['gille-inference', { source: REPOSITORIES[0], slots: gilleSlots }],
@@ -146,4 +162,12 @@ function sourceForRepository(owner, name) {
   return EXPECTED_SLOTS.get(name)?.source ?? null;
 }
 
-module.exports = { REPOSITORIES, EXPECTED_SLOTS, sourceForRepository, sourceBranch, CONTRACT_ROOT };
+module.exports = {
+  REPOSITORIES,
+  EXPECTED_SLOTS,
+  sourceForRepository,
+  sourceBranch,
+  CONTRACT_ROOT,
+  normalizeFlatSlots,
+  normalizeScopedSlots,
+};

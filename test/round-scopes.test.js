@@ -18,11 +18,18 @@ function view(objective, filters = {}) {
 }
 
 describe('roundScopes', () => {
-  it('always draws five scopes, one code area at a time', () => {
+  it('draws only applicable scopes for the selected code area, hiding unsupported slots (HEIM-133)', () => {
     const areas = ['rust-core', 'rust-cli', 'typescript'];
-    const objective = { complex_functions: areas.map((a) => slot(a, a === 'rust-cli' ? [point('2026-12-01T00:00:00.000Z', 4)] : [])) };
+    const objective = {
+      complex_functions: areas.map((a) => slot(a, a === 'rust-cli' ? [point('2026-12-01T00:00:00.000Z', 4)] : [])),
+      coverage: areas.map((a) => slot(a, a === 'rust-cli' ? [point('2026-12-01T00:00:00.000Z', 72, { unit: '%', lowerIsBetter: false })] : [])),
+      unused_candidates: areas.map((a) => slot(a, [])),
+      ci_first_attempt: areas.map((a) => slot(a, [])),
+      confirmed_regressions: areas.map((a) => slot(a, [])),
+    };
     const html = roundScopes(view(objective));
-    assert.equal(html.match(/class="rs t-/g).length, 5);
+    assert.equal(html.match(/class="rs t-/g).length, 2);
+    assert.match(html, /class="rack" data-cols="2"/);
     assert.match(html, /aria-current="true">rust-cli</);                  // the area that has evidence
     assert.match(roundScopes(view(objective, { module: 'typescript' })), /aria-current="true">typescript</);
   });

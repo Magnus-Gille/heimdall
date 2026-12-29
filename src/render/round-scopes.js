@@ -13,6 +13,7 @@ const { esc } = require('./util');
 
 const MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const TRACE = Object.freeze({ complex_functions: 'temp', unused_candidates: 'h4', coverage: 'cpu', ci_first_attempt: 'ram', confirmed_regressions: 'red' });
+const CUSTOM_TRACES = Object.freeze(['cpu', 'ram', 'temp', 'h4']);
 const COLUMN = Object.freeze({ complex_functions: 'complex', unused_candidates: 'unused', coverage: 'coverage', ci_first_attempt: 'ci 1st', confirmed_regressions: 'regr' });
 const MAX_LOG_ROWS = 13;
 
@@ -48,8 +49,8 @@ function scale(values, percent) {
 }
 
 /** One scope. `win` is shared, so a moment has the same x on every scope. */
-function scope(metric, slot, win) {
-  const k = TRACE[metric.id] || 'h4';
+function scope(metric, slot, win, index = 0) {
+  const k = TRACE[metric.id] || CUSTOM_TRACES[index % CUSTOM_TRACES.length];
   const pts = (slot?.series || []).map((p) => ({ ...p, t: Date.parse(p.at) })).filter((p) => Number.isFinite(p.t) && p.t >= win.from && p.t <= win.to);
   const name = metric.label;
   const grid = [0, 1, 2, 3, 4].map((i) => { const x = 190 + i * 165; const h = chord(x); return `M${x} ${(500 - h).toFixed(0)}V${(500 + h).toFixed(0)}`; }).join('');
@@ -70,11 +71,12 @@ function scope(metric, slot, win) {
   const delta = Number((last.value - run[0].value).toFixed(1));
   // An unqualified dead-code graph may show raw candidates but cannot headline an improvement trend.
   const unqualified = last.graphStatus === 'unqualified';
-  const good = delta === 0 || unqualified ? null : (last.lowerIsBetter ? delta < 0 : delta > 0);
-  const show = (p) => (unit ? p.value.toFixed(1) : String(p.value));
+  const good = delta === 0 || unqualified || last.lowerIsBetter == null ? null : (last.lowerIsBetter ? delta < 0 : delta > 0);
+  const show = (p) => (unit === '%' ? p.value.toFixed(1) : Number.isInteger(p.value) ? String(p.value) : p.value.toFixed(1));
   const note = (p) => `${day(p.t)} ${p.revision || ''}`.trim();
   const data = pts.map((p) => [p.at, Number(X(p.t).toFixed(1)), Number(Y(p.value).toFixed(1)), show(p), note(p)]);
-  const deltaText = run.length < 2 ? 'one point in this series' : `${delta > 0 ? '+' : delta < 0 ? '−' : ''}${Math.abs(delta)}${unit} ${unqualified ? 'raw change, unqualified graph' : good == null ? 'level' : good ? 'better' : 'worse'}`;
+  const trendWord = unqualified ? 'raw change, unqualified graph' : delta === 0 ? 'level' : good == null ? 'change' : good ? 'better' : 'worse';
+  const deltaText = run.length < 2 ? 'one point in this series' : `${delta > 0 ? '+' : delta < 0 ? '−' : ''}${Math.abs(delta)}${unit} ${trendWord}`;
   return `<div class="rs t-${k}" data-points="${esc(JSON.stringify(data))}"><div class="rs-t" role="img" aria-label="${esc(`${name}: ${show(run[0])}${unit} to ${show(last)}${unit}`)}">${face(
     `<path class="rs-g" d="${grid}${sc.ticks.map((v) => { const y = Y(v); const h = chord(y); return `M${(500 - h).toFixed(0)} ${y.toFixed(1)}H${(500 + h).toFixed(0)}`; }).join('')}"/>${breaks ? `<path class="rs-k" d="${breaks}"/>` : ''}<path class="rs-c" d="M0 0"/><path class="rs-b" d="${line}"/><path class="rs-l" d="${line}"/><circle class="rs-d" cx="${X(last.t).toFixed(1)}" cy="${Y(last.value).toFixed(1)}" r="17"/>`,
     `<span class="rs-v"><b>${show(last)}</b><small>${esc(unit)}</small></span>${[sc.ticks[0], sc.ticks[sc.ticks.length - 1]].map((v) => `<span class="rs-y" style="top:${(Y(v) / 10).toFixed(1)}%">${v}</span>`).join('')}<span class="rs-n">${esc(note(last))}</span>`,
@@ -92,7 +94,7 @@ function revisionLog(view, columns, area) {
   const body = all.slice(0, MAX_LOG_ROWS).map((r) => `<tr data-at="${esc(r.at)}"><th scope="row" class="c-amber">${esc(r.revision || 'unknown')}</th><td class="l">${esc(day(Date.parse(r.at)))}</td>${columns.map((_, i) => `<td class="${r.cells[i]?.bad ? 'is-crit' : ''}">${r.cells[i] ? esc(r.cells[i].text) : '·'}</td>`).join('')}</tr>`).join('');
   const note = !all.length ? 'No measured point is retained in this window.' : `${all.length > MAX_LOG_ROWS ? `${all.length - MAX_LOG_ROWS} older rows. ` : ''}Point at a row to read every scope there. A dot means no value.`;
   return `<section class="tty" aria-label="Revision log">${glass()}<div class="tty-in"><h2 class="ln cmd">heimdall&gt; code-health --repo ${esc(view.repository.name)}${area ? ` --area ${esc(area)}` : ''} --last ${view.period.requestedDays}d</h2>
-    ${all.length ? `<div class="lg-w"><table class="lg"><thead><tr><th scope="col">revision</th><th scope="col" class="l">observed</th>${columns.map((c) => `<th scope="col">${esc(COLUMN[c.metric.id] || c.metric.label)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>` : ''}
+    ${all.length ? `<div class="lg-w"><table class="lg"><thead><tr><th scope="col">revision</th><th scope="col" class="l">observed</th>${columns.map((c) => `<th scope="col">${esc(COLUMN[c.metric.id] || c.metric.shortLabel || c.metric.label.slice(0, 12))}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>` : ''}
     <div class="ln muted lg-n">${note}</div></div></section>`;
 }
 
@@ -116,7 +118,19 @@ function roundScopes(view) {
   const areas = [...new Set(objective.flatMap((metric) => metric.slots.map((slot) => slot.module)))];
   const measured = (area) => objective.filter((metric) => metric.slots.some((slot) => slot.module === area && slot.series.length)).length;
   const area = areas.includes(view.filters.module) ? view.filters.module : areas.slice().sort((a, b) => measured(b) - measured(a))[0];
-  const columns = objective.map((metric) => ({ metric, slot: metric.slots.find((slot) => slot.module === area) || metric.slots.find((slot) => slot.module === 'repository') || null }));
+  const allColumns = objective.map((metric) => ({
+    metric,
+    slot: metric.slots.find((slot) => slot.module === area)
+      || (metric.custom ? null : metric.slots.find((slot) => slot.module === 'repository'))
+      || null,
+  }));
+  // Hide unsupported slots (with no retained series) from the scope rack and
+  // revision log so an area only shows metrics that actually apply to it.
+  // Full evidence underneath still lists every registered slot.
+  const withSlot = allColumns.filter((c) => c.slot);
+  const activeColumns = withSlot.filter((c) => !(c.slot.status === 'unsupported' && (!c.slot.series || c.slot.series.length === 0)));
+  const columns = activeColumns.length ? activeColumns : allColumns;
+  const rackCols = columns.length <= 5 ? String(columns.length) : 'many';
   const to = Date.parse(view.period.asOf);
   const from = Number.isFinite(Date.parse(view.period.since)) ? Date.parse(view.period.since) : to - view.period.requestedDays * 86400000;
   // Zoom to retained evidence: a year is requested more often than it exists.
@@ -129,7 +143,7 @@ function roundScopes(view) {
       <div class="kset" role="group" aria-label="Repository">${(view.repositories || []).map((r) => key(q({ repo: r.name }), r.short, r.name === view.repository.name, r.label)).join('')}</div>
       <div class="kset" role="group" aria-label="Period">${view.filters.periods.map((d) => key(q({ days: String(d) }), `${d}D`, d === view.period.requestedDays, `${d} days`)).join('')}</div></div>
     ${areas.length > 1 ? `<nav class="opts ch-areas" aria-label="Code area"><span>area</span>${areas.map((a) => `<a class="opt" href="${q({ module: a })}"${a === area ? ' aria-current="true"' : ''}>${esc(a)}</a>`).join('')}</nav>` : ''}
-    <div class="rack">${columns.map((c) => scope(c.metric, c.slot, win)).join('')}</div>
+    <div class="rack" data-cols="${rackCols}">${columns.map((c, i) => scope(c.metric, c.slot, win, i)).join('')}</div>
     <div class="duo">${revisionLog(view, columns, areas.length > 1 ? area : null)}${opinionLog(view.subjective)}</div>`;
 }
 
