@@ -393,6 +393,49 @@ function m5OverviewCard({ health, usage, error }) {
       <small>${window.requestTimeMs > 0 ? `${esc(m5Duration(window.requestTimeMs))} request time` : 'No request time'}</small>
     </div>`;
   const otherItem = byTier.other.requests > 0 ? audienceItem('Other', byTier.other) : '';
+  const surfaceWindow = (title, split) => {
+    const direct = {
+      requests: split.directApi.requests + split.mcp.requests,
+      requestTimeMs: split.directApi.requestTimeMs + split.mcp.requestTimeMs,
+    };
+    const delegated = {
+      requests: split.delegate.requests + split.harness.requests,
+      requestTimeMs: split.delegate.requestTimeMs + split.harness.requestTimeMs,
+    };
+    const total = direct.requests + delegated.requests;
+    const directShare = total > 0 ? Math.round((direct.requests / total) * 100) : 0;
+    const delegatedShare = total > 0 ? 100 - directShare : 0;
+    const surfaceItem = (label, group, share, detail) => `<div class="m5-audience-item">
+        <span>${esc(label)}</span><strong>${esc(String(group.requests))} request${group.requests === 1 ? '' : 's'}${total > 0 ? ` (${share}%)` : ''}</strong>
+        <small>${group.requestTimeMs > 0 ? `${esc(m5Duration(group.requestTimeMs))} request time` : 'No request time'}${detail ? ` · ${esc(detail)}` : ''}</small>
+      </div>`;
+    const directDetail = direct.requests > 0
+      ? `API ${split.directApi.requests} · MCP ${split.mcp.requests}`
+      : '';
+    const delegatedDetail = delegated.requests > 0
+      ? `Delegate ${split.delegate.requests} · Harness ${split.harness.requests}`
+      : '';
+    return `<div class="m5-surface-window">
+        <div class="m5-surface-window-head"><span>${esc(title)}</span><span>${total === 0 ? 'No requests' : `${esc(String(total))} request${total === 1 ? '' : 's'}`}</span></div>
+        <div class="m5-audience-track" role="img" aria-label="${esc(title)}: direct inference ${directShare}%, harness delegation ${delegatedShare}%">
+          <span class="is-direct" style="width:${directShare}%"></span>
+          <span class="is-delegated" style="width:${delegatedShare}%"></span>
+        </div>
+        <div class="m5-audience-items">
+          ${surfaceItem('Direct inference', direct, directShare, directDetail)}
+          ${surfaceItem('Harness delegation', delegated, delegatedShare, delegatedDetail)}
+        </div>
+      </div>`;
+  };
+  const surfaceWindows = [];
+  if (usage.last24HoursBySurface) surfaceWindows.push(surfaceWindow('Last 24 hours', usage.last24HoursBySurface));
+  if (usage.last7DaysBySurface) surfaceWindows.push(surfaceWindow('Last 7 days', usage.last7DaysBySurface));
+  const surfaceSection = surfaceWindows.length
+    ? `<div class="m5-surface">
+      <div class="m5-audience-head"><h4>Direct inference vs harness delegation</h4><span>Share of requests · counts and request time</span></div>
+      <div class="m5-surface-grid">${surfaceWindows.join('')}</div>
+    </div>`
+    : '';
   const days = [...usage.daily].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 7);
   const maxRequests = Math.max(1, ...days.map((day) => day.requests));
   const rows = days.map((day) => {
@@ -428,6 +471,7 @@ function m5OverviewCard({ health, usage, error }) {
         ${otherItem}
       </div>
     </div>
+    ${surfaceSection}
     <div class="m5-activity"><div class="m5-activity-head"><h4>Last 7 days</h4><span>Requests · request time</span></div>${rows}</div>
     <div class="m5-usage-foot">Admitted inference requests recorded by the gateway · request time is wall-clock, not GPU load · newest day first</div>`;
 }

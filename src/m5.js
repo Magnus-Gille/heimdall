@@ -48,6 +48,30 @@ function nonNegativeNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+function parseUsageWindow(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const requests = nonNegativeNumber(raw.requests);
+  const requestTimeMs = nonNegativeNumber(raw.requestTimeMs);
+  if (requests === null || requestTimeMs === null) return null;
+  return { requests, requestTimeMs };
+}
+
+function parseSurfaceSplit(raw, expectedWindow) {
+  if (raw === undefined) return { ok: true, value: null };
+  if (!raw || typeof raw !== 'object') return { ok: false, value: null };
+  const directApi = parseUsageWindow(raw.directApi);
+  const mcp = parseUsageWindow(raw.mcp);
+  const delegate = parseUsageWindow(raw.delegate);
+  const harness = parseUsageWindow(raw.harness);
+  if (!directApi || !mcp || !delegate || !harness) return { ok: false, value: null };
+  const totalRequests = directApi.requests + mcp.requests + delegate.requests + harness.requests;
+  const totalTimeMs = directApi.requestTimeMs + mcp.requestTimeMs + delegate.requestTimeMs + harness.requestTimeMs;
+  if (totalRequests !== expectedWindow.requests || totalTimeMs !== expectedWindow.requestTimeMs) {
+    return { ok: false, value: null };
+  }
+  return { ok: true, value: { directApi, mcp, delegate, harness } };
+}
+
 /** Live GET /healthz. Health is intentionally independent of usage-history availability. */
 async function fetchHealth(baseUrl = GATEWAY_DEFAULT, opts = {}) {
   const safeOpts = opts !== null && typeof opts === 'object' ? opts : {};
@@ -112,6 +136,12 @@ async function fetchOperations(
       return { error: 'usage response malformed' };
     }
 
+    const surface24 = parseSurfaceSplit(body.last24HoursBySurface, last24);
+    const surface7 = parseSurfaceSplit(body.last7DaysBySurface, last7);
+    if (!surface24.ok || !surface7.ok) {
+      return { error: 'usage response malformed' };
+    }
+
     const normalizedDays = [];
     for (const day of daily) {
       if (
@@ -132,7 +162,9 @@ async function fetchOperations(
           guest: { requests: byTier.guest.requests, requestTimeMs: byTier.guest.requestTimeMs },
           other: { requests: byTier.other.requests, requestTimeMs: byTier.other.requestTimeMs },
         },
+        last24HoursBySurface: surface24.value,
         last7Days: { requests: last7.requests, requestTimeMs: last7.requestTimeMs },
+        last7DaysBySurface: surface7.value,
         daily: normalizedDays,
       },
     };
