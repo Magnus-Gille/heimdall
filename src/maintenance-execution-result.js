@@ -42,22 +42,152 @@ function expectedOutcome(r) {
   if (r.phase === 'commit') return Date.parse(r.freshness.evaluated_at) >= Date.parse(r.freshness.valid_until) ? 'stale' : (r.probe_coverage.expected_count > 0 && r.probe_coverage.state === 'complete' ? 'clean' : 'unknown');
   return 'failed';
 }
-function recoveryFor(outcome) { return outcome === 'clean' ? 'not-required' : ['unknown', 'stale', 'unreconciled'].includes(outcome) ? 'unknown' : outcome; }
+const SOURCE_KEYS = ['source_id', 'source_revision_digest', 'configuration_digest'];
+const FRESHNESS_KEYS = ['observed_at', 'valid_until', 'evaluated_at'];
+const JOURNAL_KEYS = ['journal_id', 'binding_digest', 'config_digest', 'tail_sequence', 'tail_recorded_at', 'tail_receipt_digest', 'watch_anchor'];
+const ANCHOR_KEYS = ['kind', 'schema_version', 'journal_id', 'mutation_id', 'attempt_id', 'target_scope_digest', 'candidate_digest', 'binding_digest', 'journal_tail_digest', 'anchored_at', 'anchor_digest'];
+const RECEIPT_KEYS = ['receipt_id', 'receipt_digest', 'journal_id', 'binding_digest', 'journal_tail_digest', 'reconciliation'];
+const COVERAGE_KEYS = ['expected_count', 'observed_count', 'state'];
+const RECOVERY_KEYS = ['state', 'reason_digest'];
+const VALID_RECONCILIATIONS = new Set(['reconciled', 'unreconciled', 'failed']);
+const VALID_OUTCOMES = new Set(['clean', 'unknown', 'stale', 'unreconciled', 'failed', 'recovered-by-worker', 'disarmed', 'terminally-blocked']);
+const VALID_HEALTH = new Set(['healthy', 'unknown', 'unhealthy']);
+const VALID_RECOVERY_STATES = new Set(['not-required', 'unknown', 'failed', 'recovered-by-worker', 'disarmed', 'terminally-blocked']);
+const UNKNOWN_OUTCOMES = new Set(['unknown', 'stale', 'unreconciled']);
+
+function recoveryFor(outcome) { return outcome === 'clean' ? 'not-required' : UNKNOWN_OUTCOMES.has(outcome) ? 'unknown' : outcome; }
+
+function validSchema(r, now) {
+  if (!Number.isFinite(now) || !boundedStructure(r) || !exact(r, TOP)) return false;
+  if (r.kind !== 'maintenance-execution-result' || r.schema_version !== 'v1') return false;
+  if (!Array.isArray(r.extensions) || r.extensions.length) return false;
+  if (!validDigest(r.result_digest)) return false;
+  return r.result_digest === autonomyDigest(r, 'result_digest');
+}
+
+function validSource(r) {
+  const s = r.source;
+  if (!exact(s, SOURCE_KEYS) || s.source_id !== 'brokkr-maintenance' || !validId(s.source_id)) return false;
+  return validDigest(s.source_revision_digest) && validDigest(s.configuration_digest);
+}
+
+function validFreshness(r, now) {
+  const f = r.freshness;
+  if (!exact(f, FRESHNESS_KEYS)) return false;
+  if (!validResultUtc(f.observed_at) || !validResultUtc(f.valid_until) || !validResultUtc(f.evaluated_at)) return false;
+  const observed = Date.parse(f.observed_at);
+  const validUntil = Date.parse(f.valid_until);
+  const evaluated = Date.parse(f.evaluated_at);
+  if (validUntil <= observed || evaluated < observed) return false;
+  return observed <= now && evaluated <= now;
+}
+
+function validEpoch(r) {
+  return Number.isSafeInteger(r.execution_epoch) && r.execution_epoch >= 1;
+}
+
+function validJournal(r) {
+  const j = r.journal;
+  if (!exact(j, JOURNAL_KEYS) || !validId(j.journal_id) || !validDigest(j.binding_digest)) return false;
+  if (r.result_id !== `result-${j.binding_digest.slice(7, 39)}` || !validId(r.result_id)) return false;
+  if (j.config_digest !== r.source.configuration_digest) return false;
+  if (!Number.isInteger(j.tail_sequence) || j.tail_sequence < 1) return false;
+  if (!strictUtc(j.tail_recorded_at) || Date.parse(r.freshness.evaluated_at) < Date.parse(j.tail_recorded_at)) return false;
+  return validDigest(j.tail_receipt_digest);
+}
+
+function validSequence(r) {
+  const bounds = BOUNDS[r.phase];
+  return Boolean(bounds && r.journal.tail_sequence >= bounds[0] && r.journal.tail_sequence <= bounds[1]);
+}
+
+function validWatchAnchorIdentity(a, j) {
+  if (!exact(a, ANCHOR_KEYS) || a.kind !== 'brokkr-durable-watch-anchor' || a.schema_version !== 'v1') return false;
+  if (a.journal_id !== j.journal_id || a.mutation_id !== j.journal_id || a.binding_digest !== j.binding_digest) return false;
+  return validId(a.mutation_id) && validId(a.attempt_id);
+}
+
+function validWatchAnchorProof(a, r) {
+  if (!validDigest(a.target_scope_digest) || !validDigest(a.candidate_digest) || !validDigest(a.journal_tail_digest)) return false;
+  if (!strictUtc(a.anchored_at) || Date.parse(r.freshness.evaluated_at) < Date.parse(a.anchored_at)) return false;
+  if (r.phase !== 'watch' && Date.parse(r.journal.tail_recorded_at) < Date.parse(a.anchored_at)) return false;
+  return a.anchor_digest === autonomyDigest(a, 'anchor_digest');
+}
+
+function validWatchAnchor(r) {
+  const a = r.journal.watch_anchor;
+  if (a === null) {
+    const maxWithout = MAX_WITHOUT_WATCH[r.phase];
+    return !(r.phase === 'watch' || r.phase === 'commit' || (maxWithout !== undefined && r.journal.tail_sequence > maxWithout));
+  }
+  const minWith = MIN_WITH_WATCH[r.phase];
+  if (minWith === undefined || r.journal.tail_sequence < minWith) return false;
+  return validWatchAnchorIdentity(a, r.journal) && validWatchAnchorProof(a, r);
+}
+
+function validWatchWindow(r) {
+  if (r.phase !== 'commit') return true;
+  const a = r.journal.watch_anchor;
+  const delta = Date.parse(r.journal.tail_recorded_at) - Date.parse(a && a.anchored_at);
+  return delta >= 3600000 && delta <= 3900000;
+}
+
+function validReceipt(r) {
+  const rc = r.receipt;
+  if (!exact(rc, RECEIPT_KEYS)) return false;
+  if (!validId(rc.receipt_id) || rc.receipt_digest !== autonomyDigest(rc, 'receipt_digest')) return false;
+  if (rc.journal_id !== r.journal.journal_id || rc.binding_digest !== r.journal.binding_digest) return false;
+  if (rc.journal_tail_digest !== r.journal.tail_receipt_digest || rc.reconciliation !== r.reconciliation) return false;
+  return VALID_RECONCILIATIONS.has(r.reconciliation);
+}
+
+function validCoverage(r) {
+  const c = r.probe_coverage;
+  if (!exact(c, COVERAGE_KEYS)) return false;
+  if (!Number.isInteger(c.expected_count) || c.expected_count < 0 || c.expected_count > 1024) return false;
+  if (!Number.isInteger(c.observed_count) || c.observed_count < 0 || c.observed_count > c.expected_count) return false;
+  const expectedState = c.expected_count === 0 ? 'unknown' : (c.observed_count === c.expected_count ? 'complete' : 'incomplete');
+  return c.state === expectedState;
+}
+
+function validState(r) {
+  if (!PHASES.has(r.phase) || !VALID_OUTCOMES.has(r.outcome) || !VALID_HEALTH.has(r.health)) return false;
+  if (typeof r.promotion_eligible !== 'boolean' || !exact(r.recovery, RECOVERY_KEYS)) return false;
+  if (!VALID_RECOVERY_STATES.has(r.recovery.state)) return false;
+  return r.recovery.reason_digest === null || validDigest(r.recovery.reason_digest);
+}
+
+function validHealthClaim(r) {
+  const outcome = expectedOutcome(r);
+  const clean = outcome === 'clean'
+    && r.probe_coverage.expected_count > 0
+    && r.probe_coverage.state === 'complete'
+    && r.probe_coverage.observed_count === r.probe_coverage.expected_count;
+  const health = clean ? 'healthy' : (UNKNOWN_OUTCOMES.has(outcome) ? 'unknown' : 'unhealthy');
+  if (r.outcome !== outcome || r.health !== health || r.promotion_eligible !== clean) return false;
+  if (r.recovery.state !== recoveryFor(outcome)) return false;
+  return clean ? r.recovery.reason_digest === null : validDigest(r.recovery.reason_digest);
+}
+
+const RESULT_CHECKS = [
+  ['schema', validSchema],
+  ['source', validSource],
+  ['freshness', validFreshness],
+  ['epoch', validEpoch],
+  ['journal', validJournal],
+  ['sequence', validSequence],
+  ['watch_anchor', validWatchAnchor],
+  ['watch_window', validWatchWindow],
+  ['receipt', validReceipt],
+  ['coverage', validCoverage],
+  ['state', validState],
+  ['health_claim', validHealthClaim],
+];
+
 function validateMaintenanceExecutionResult(r, now = Date.now()) {
-  if (!Number.isFinite(now) || !boundedStructure(r) || !exact(r, TOP) || r.kind !== 'maintenance-execution-result' || r.schema_version !== 'v1' || !Array.isArray(r.extensions) || r.extensions.length || !validDigest(r.result_digest) || r.result_digest !== autonomyDigest(r, 'result_digest')) return fail('schema');
-  if (!exact(r.source, ['source_id', 'source_revision_digest', 'configuration_digest']) || r.source.source_id !== 'brokkr-maintenance' || !validId(r.source.source_id) || !validDigest(r.source.source_revision_digest) || !validDigest(r.source.configuration_digest)) return fail('source');
-  if (!exact(r.freshness, ['observed_at', 'valid_until', 'evaluated_at']) || !validResultUtc(r.freshness.observed_at) || !validResultUtc(r.freshness.valid_until) || !validResultUtc(r.freshness.evaluated_at) || Date.parse(r.freshness.valid_until) <= Date.parse(r.freshness.observed_at) || Date.parse(r.freshness.evaluated_at) < Date.parse(r.freshness.observed_at) || Date.parse(r.freshness.observed_at) > now || Date.parse(r.freshness.evaluated_at) > now) return fail('freshness');
-  if (!Number.isSafeInteger(r.execution_epoch) || r.execution_epoch < 1) return fail('epoch');
-  if (!exact(r.journal, ['journal_id', 'binding_digest', 'config_digest', 'tail_sequence', 'tail_recorded_at', 'tail_receipt_digest', 'watch_anchor']) || !validId(r.journal.journal_id) || !validDigest(r.journal.binding_digest) || r.result_id !== `result-${r.journal.binding_digest.slice(7, 39)}` || !validId(r.result_id) || r.journal.config_digest !== r.source.configuration_digest || !Number.isInteger(r.journal.tail_sequence) || r.journal.tail_sequence < 1 || !strictUtc(r.journal.tail_recorded_at) || Date.parse(r.freshness.evaluated_at) < Date.parse(r.journal.tail_recorded_at) || !validDigest(r.journal.tail_receipt_digest)) return fail('journal');
-  const bounds = BOUNDS[r.phase]; if (!bounds || r.journal.tail_sequence < bounds[0] || r.journal.tail_sequence > bounds[1]) return fail('sequence');
-  const a = r.journal.watch_anchor; const anchorRequired = r.phase === 'watch' || r.phase === 'commit' || (MAX_WITHOUT_WATCH[r.phase] !== undefined && r.journal.tail_sequence > MAX_WITHOUT_WATCH[r.phase]);
-  if (a === null ? anchorRequired : !(MIN_WITH_WATCH[r.phase] !== undefined && r.journal.tail_sequence >= MIN_WITH_WATCH[r.phase] && exact(a, ['kind', 'schema_version', 'journal_id', 'mutation_id', 'attempt_id', 'target_scope_digest', 'candidate_digest', 'binding_digest', 'journal_tail_digest', 'anchored_at', 'anchor_digest']) && a.kind === 'brokkr-durable-watch-anchor' && a.schema_version === 'v1' && a.journal_id === r.journal.journal_id && a.mutation_id === r.journal.journal_id && a.binding_digest === r.journal.binding_digest && validId(a.mutation_id) && validId(a.attempt_id) && validDigest(a.target_scope_digest) && validDigest(a.candidate_digest) && validDigest(a.journal_tail_digest) && strictUtc(a.anchored_at) && Date.parse(r.freshness.evaluated_at) >= Date.parse(a.anchored_at) && (r.phase === 'watch' || Date.parse(r.journal.tail_recorded_at) >= Date.parse(a.anchored_at)) && a.anchor_digest === autonomyDigest(a, 'anchor_digest'))) return fail('watch_anchor');
-  if (r.phase === 'commit' && (Date.parse(r.journal.tail_recorded_at) - Date.parse(a && a.anchored_at) < 3600000 || Date.parse(r.journal.tail_recorded_at) - Date.parse(a && a.anchored_at) > 3900000)) return fail('watch_window');
-  if (!exact(r.receipt, ['receipt_id', 'receipt_digest', 'journal_id', 'binding_digest', 'journal_tail_digest', 'reconciliation']) || !validId(r.receipt.receipt_id) || r.receipt.receipt_digest !== autonomyDigest(r.receipt, 'receipt_digest') || r.receipt.journal_id !== r.journal.journal_id || r.receipt.binding_digest !== r.journal.binding_digest || r.receipt.journal_tail_digest !== r.journal.tail_receipt_digest || r.receipt.reconciliation !== r.reconciliation || !['reconciled', 'unreconciled', 'failed'].includes(r.reconciliation)) return fail('receipt');
-  if (!exact(r.probe_coverage, ['expected_count', 'observed_count', 'state']) || !Number.isInteger(r.probe_coverage.expected_count) || r.probe_coverage.expected_count < 0 || r.probe_coverage.expected_count > 1024 || !Number.isInteger(r.probe_coverage.observed_count) || r.probe_coverage.observed_count < 0 || r.probe_coverage.observed_count > r.probe_coverage.expected_count || r.probe_coverage.state !== (r.probe_coverage.expected_count === 0 ? 'unknown' : r.probe_coverage.observed_count === r.probe_coverage.expected_count ? 'complete' : 'incomplete')) return fail('coverage');
-  if (!PHASES.has(r.phase) || !['clean', 'unknown', 'stale', 'unreconciled', 'failed', 'recovered-by-worker', 'disarmed', 'terminally-blocked'].includes(r.outcome) || !['healthy', 'unknown', 'unhealthy'].includes(r.health) || typeof r.promotion_eligible !== 'boolean' || !exact(r.recovery, ['state', 'reason_digest']) || !['not-required', 'unknown', 'failed', 'recovered-by-worker', 'disarmed', 'terminally-blocked'].includes(r.recovery.state) || (r.recovery.reason_digest !== null && !validDigest(r.recovery.reason_digest))) return fail('state');
-  const outcome = expectedOutcome(r); const clean = outcome === 'clean' && r.probe_coverage.expected_count > 0 && r.probe_coverage.state === 'complete' && r.probe_coverage.observed_count === r.probe_coverage.expected_count; const health = clean ? 'healthy' : ['unknown', 'stale', 'unreconciled'].includes(outcome) ? 'unknown' : 'unhealthy';
-  if (r.outcome !== outcome || r.health !== health || r.promotion_eligible !== clean || r.recovery.state !== recoveryFor(outcome) || (clean ? r.recovery.reason_digest !== null : !validDigest(r.recovery.reason_digest))) return fail('health_claim');
+  for (const [reason, check] of RESULT_CHECKS) {
+    if (!check(r, now)) return fail(reason);
+  }
   return { ok: true, value: r };
 }
 function displayState(r, now = Date.now()) { const valid = validateMaintenanceExecutionResult(r, now); if (!valid.ok) return 'unknown'; if (Date.parse(r.freshness.valid_until) <= now) return 'stale'; return r.health === 'healthy' && r.promotion_eligible ? 'healthy' : r.outcome; }

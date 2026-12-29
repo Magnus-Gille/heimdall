@@ -216,13 +216,15 @@ function probeContract(contracts, name) {
  * this keeps the persisted collector error useful when more than one source is
  * unavailable.
  */
-function validateCollectorCycle(evidence, options = {}) {
-  const reasons = [];
-  const required = listRequired(options);
-  const now = asTimestamp(options.now === undefined ? Date.now() : options.now);
-  const maxAgeMs = options.maxAgeMs ?? options.freshnessWindowMs ?? DEFAULT_MAX_AGE_MS;
-  const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
+function validateCycleTiming(startedAt, completedAt, now, maxAgeMs, maxDurationMs, reasons) {
+  if (startedAt == null || completedAt == null || now == null) return;
+  if (completedAt < startedAt) reasons.push('collector cycle timestamps are out of order');
+  if (startedAt > now || completedAt > now) reasons.push('collector cycle timestamp is in the future');
+  if (now - startedAt > maxAgeMs) reasons.push('collector cycle is late: start evidence is stale');
+  if (completedAt - startedAt > maxDurationMs) reasons.push('collector cycle is late: duration exceeded the allowed window');
+}
 
+function validateCycleEnvelope(evidence, required, now, maxAgeMs, maxDurationMs, reasons) {
   if (!required || required.length === 0
     || required.some((name) => typeof name !== 'string' || name.trim() === '')) {
     reasons.push('collector cycle required probes are malformed');
@@ -235,19 +237,11 @@ function validateCollectorCycle(evidence, options = {}) {
   const completedAt = asTimestamp(cycleField(evidence, 'completedAt', 'cycleEnd', 'end'));
   if (startedAt == null) reasons.push('collector cycle start timestamp is malformed');
   if (completedAt == null) reasons.push('collector cycle completion timestamp is malformed');
-  if (startedAt != null && completedAt != null && now != null) {
-    if (completedAt < startedAt) reasons.push('collector cycle timestamps are out of order');
-    if (startedAt > now || completedAt > now) reasons.push('collector cycle timestamp is in the future');
-    if (now - startedAt > maxAgeMs) reasons.push('collector cycle is late: start evidence is stale');
-    if (completedAt - startedAt > maxDurationMs) reasons.push('collector cycle is late: duration exceeded the allowed window');
-  }
+  validateCycleTiming(startedAt, completedAt, now, maxAgeMs, maxDurationMs, reasons);
+  return { startedAt, completedAt };
+}
 
-  const probes = cycleField(evidence, 'probes', 'probeEvidence');
-  if (!Array.isArray(probes)) {
-    reasons.push('collector cycle probes are malformed');
-    return { valid: false, success: false, ok: false, reasons };
-  }
-
+function indexCycleProbes(probes, reasons) {
   const byName = new Map();
   for (const probe of probes) {
     const name = probeField(probe, 'name', 'probe');
@@ -261,68 +255,101 @@ function validateCollectorCycle(evidence, options = {}) {
     }
     byName.set(name, probe);
   }
+  return byName;
+}
 
-  for (const name of required || []) {
-    const probe = byName.get(name);
-    if (!probe) {
-      reasons.push(`required probe "${name}" missing`);
-      continue;
-    }
-
-    const contract = probeContract(options.probeContract, name);
-    if (options.probeContract && !contract) {
-      reasons.push(`required probe "${name}" has no contract`);
-    } else if (contract) {
-      if (!Array.isArray(contract.expected) || contract.expected.length === 0) {
-        reasons.push(`required probe "${name}" contract is malformed`);
-      }
-      if (!Array.isArray(probe.expected)
-        || JSON.stringify(probe.expected) !== JSON.stringify(contract.expected)) {
-        reasons.push(`probe "${name}" expected evidence is incomplete`);
-      }
-      if (contract.expectedSections
-        && (!Array.isArray(probe.expectedSections)
-          || JSON.stringify(probe.expectedSections) !== JSON.stringify(contract.expectedSections))) {
-        reasons.push(`probe "${name}" expected sections are incomplete`);
-      }
-      const deadlineAt = asTimestamp(probe.deadlineAt);
-      if (deadlineAt == null) reasons.push(`probe "${name}" deadline is malformed`);
-      else if (now != null && deadlineAt < now) reasons.push(`probe "${name}" deadline expired`);
-    }
-
-    const status = probeField(probe, 'status', 'state');
-    if (typeof status !== 'string' || !VALID_STATUSES.has(status)) {
-      reasons.push(`probe "${name}" is malformed`);
-    } else if (status !== 'success') {
-      reasons.push(`probe "${name}" is ${status}`);
-    }
-
-    if (probe.complete === false || probe.partial === true) {
-      reasons.push(`probe "${name}" is partial`);
-    }
-    if (probe.fresh === false || probe.stale === true) {
-      reasons.push(`probe "${name}" is stale`);
-    }
-    if (probe.late === true) reasons.push(`probe "${name}" is late`);
-
-    const observedAt = asTimestamp(probeField(probe, 'observedAt', 'observed_at', 'timestamp', 'collectedAt'));
-    if (observedAt == null) {
-      reasons.push(`probe "${name}" timestamp is malformed`);
-      continue;
-    }
-    if (now != null && observedAt > now) reasons.push(`probe "${name}" timestamp is in the future`);
-    if (startedAt != null && observedAt < startedAt) reasons.push(`probe "${name}" evidence predates the cycle`);
-    if (now != null && now - observedAt > maxAgeMs) reasons.push(`probe "${name}" evidence is stale`);
-
-    const previous = previousProbe(options.previousProbes, name);
-    const previousObservedAt = previous && asTimestamp(probeField(previous, 'observedAt', 'observed_at', 'timestamp', 'collectedAt'));
-    if (previousObservedAt != null && observedAt <= previousObservedAt) {
-      reasons.push(`probe "${name}" evidence is frozen`);
-    }
-    if (previous?.fingerprint && probe.fingerprint && previous.fingerprint === probe.fingerprint) {
-      reasons.push(`probe "${name}" evidence is frozen`);
-    }
+function validateProbeContract(probe, name, options, now, reasons) {
+  const contract = probeContract(options.probeContract, name);
+  if (options.probeContract && !contract) {
+    reasons.push(`required probe "${name}" has no contract`);
+    return;
   }
+  if (!contract) return;
+  if (!Array.isArray(contract.expected) || contract.expected.length === 0) {
+    reasons.push(`required probe "${name}" contract is malformed`);
+  }
+  if (!Array.isArray(probe.expected)
+    || JSON.stringify(probe.expected) !== JSON.stringify(contract.expected)) {
+    reasons.push(`probe "${name}" expected evidence is incomplete`);
+  }
+  if (contract.expectedSections
+    && (!Array.isArray(probe.expectedSections)
+      || JSON.stringify(probe.expectedSections) !== JSON.stringify(contract.expectedSections))) {
+    reasons.push(`probe "${name}" expected sections are incomplete`);
+  }
+  const deadlineAt = asTimestamp(probe.deadlineAt);
+  if (deadlineAt == null) reasons.push(`probe "${name}" deadline is malformed`);
+  else if (now != null && deadlineAt < now) reasons.push(`probe "${name}" deadline expired`);
+}
+
+function validateProbeStatusAndFlags(probe, name, reasons) {
+  const status = probeField(probe, 'status', 'state');
+  if (typeof status !== 'string' || !VALID_STATUSES.has(status)) {
+    reasons.push(`probe "${name}" is malformed`);
+  } else if (status !== 'success') {
+    reasons.push(`probe "${name}" is ${status}`);
+  }
+  if (probe.complete === false || probe.partial === true) {
+    reasons.push(`probe "${name}" is partial`);
+  }
+  if (probe.fresh === false || probe.stale === true) {
+    reasons.push(`probe "${name}" is stale`);
+  }
+  if (probe.late === true) reasons.push(`probe "${name}" is late`);
+}
+
+function validateProbeFrozen(probe, name, observedAt, previousProbes, reasons) {
+  const previous = previousProbe(previousProbes, name);
+  const previousObservedAt = previous && asTimestamp(probeField(previous, 'observedAt', 'observed_at', 'timestamp', 'collectedAt'));
+  if (previousObservedAt != null && observedAt <= previousObservedAt) {
+    reasons.push(`probe "${name}" evidence is frozen`);
+  }
+  if (previous?.fingerprint && probe.fingerprint && previous.fingerprint === probe.fingerprint) {
+    reasons.push(`probe "${name}" evidence is frozen`);
+  }
+}
+
+function validateProbeFreshness(probe, name, { now, startedAt, maxAgeMs, previousProbes }, reasons) {
+  const observedAt = asTimestamp(probeField(probe, 'observedAt', 'observed_at', 'timestamp', 'collectedAt'));
+  if (observedAt == null) {
+    reasons.push(`probe "${name}" timestamp is malformed`);
+    return;
+  }
+  if (now != null && observedAt > now) reasons.push(`probe "${name}" timestamp is in the future`);
+  if (startedAt != null && observedAt < startedAt) reasons.push(`probe "${name}" evidence predates the cycle`);
+  if (now != null && now - observedAt > maxAgeMs) reasons.push(`probe "${name}" evidence is stale`);
+  validateProbeFrozen(probe, name, observedAt, previousProbes, reasons);
+}
+
+function validateRequiredProbe(name, byName, ctx, reasons) {
+  const probe = byName.get(name);
+  if (!probe) {
+    reasons.push(`required probe "${name}" missing`);
+    return;
+  }
+  validateProbeContract(probe, name, ctx.options, ctx.now, reasons);
+  validateProbeStatusAndFlags(probe, name, reasons);
+  validateProbeFreshness(probe, name, ctx, reasons);
+}
+
+function validateCollectorCycle(evidence, options = {}) {
+  const reasons = [];
+  const required = listRequired(options);
+  const now = asTimestamp(options.now === undefined ? Date.now() : options.now);
+  const maxAgeMs = options.maxAgeMs ?? options.freshnessWindowMs ?? DEFAULT_MAX_AGE_MS;
+  const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
+
+  const { startedAt } = validateCycleEnvelope(evidence, required, now, maxAgeMs, maxDurationMs, reasons);
+
+  const probes = cycleField(evidence, 'probes', 'probeEvidence');
+  if (!Array.isArray(probes)) {
+    reasons.push('collector cycle probes are malformed');
+    return { valid: false, success: false, ok: false, reasons };
+  }
+
+  const byName = indexCycleProbes(probes, reasons);
+  const ctx = { options, now, startedAt, maxAgeMs, previousProbes: options.previousProbes };
+  for (const name of required || []) validateRequiredProbe(name, byName, ctx, reasons);
 
   const valid = reasons.length === 0;
   return { valid, success: valid, ok: valid, reasons };
