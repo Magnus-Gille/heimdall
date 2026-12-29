@@ -209,7 +209,7 @@ function overviewStatusFragment(status) {
   const master = {
     state: worst, master: true, href: worst === 'ok' ? '/fleet' : '/alerts',
     label: worst === 'crit' ? 'Fault' : worst === 'warn' ? 'Caution' : 'Nominal',
-    detail: worst === 'ok' ? 'All systems nominal' : (status.overallReason || lit.map((l) => l.label.toLowerCase())[0] || 'Attention needed').slice(0, 34),
+    detail: worst === 'ok' ? 'All systems nominal' : (status.overallReason || lit.map((l) => l.label.toLowerCase())[0] || 'Attention needed').slice(0, 56),
   };
   return `<div class="lamps" role="status" aria-label="System status">${[master, ...lamps].map(lamp).join('')}</div>`;
 }

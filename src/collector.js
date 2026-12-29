@@ -360,6 +360,10 @@ async function run() {
       try { previousProbeEvidence.set(name, JSON.parse(row.metadata)); } catch { /* ignore malformed history */ }
     }
   }
+  const prevCollectorRunRow = db.prepare(
+    "SELECT timestamp FROM metrics WHERE host = 'control-node' AND metric = 'collector_last_run' ORDER BY timestamp DESC LIMIT 1"
+  ).get();
+  const prevCollectorRunMs = prevCollectorRunRow ? Date.parse(prevCollectorRunRow.timestamp) : NaN;
   let collectorSuccess; // assigned only after cycle evidence validation
   let collectorLastError = null;
 
@@ -929,6 +933,23 @@ async function run() {
     require('./panel-freshness').checkPanelFreshness(db);
   } catch (err) {
     console.error('  Panel freshness check failed:', err.message);
+  }
+
+  // 9b-1b. Fleet OOM-kill counter increases (HEIM-81). Compares fleet pushes
+  // since the prior collector run against the last pre-cycle baseline so
+  // increases between 30s pushes are not missed by the 5-min collector cadence.
+  try {
+    const { evaluateOomKillAlerts } = require('./fleet/oom-alerts');
+    const maxWindowStartMs = cycleStartMs - 24 * 60 * 60 * 1000;
+    const oomSinceMs = Number.isFinite(prevCollectorRunMs)
+      ? Math.max(maxWindowStartMs, prevCollectorRunMs)
+      : cycleStartMs - 10 * 60 * 1000;
+    const oom = evaluateOomKillAlerts(db, { since: new Date(oomSinceMs).toISOString() });
+    if (oom.fired.length) {
+      console.log(`  OOM alerts: firing ${oom.fired.length} (${oom.fired.map((f) => `${f.hostname}:+${f.delta}`).join(', ')})`);
+    }
+  } catch (err) {
+    console.error('  OOM alert check failed:', err.message);
   }
 
   // 9b-2. Close alerts nothing can resolve any more. Runs AFTER every evaluator
