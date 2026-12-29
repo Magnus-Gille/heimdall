@@ -216,8 +216,23 @@ code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
   letter-spacing: 0.06em;
   text-transform: uppercase;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+}
+.footer-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.footer-nav a {
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.footer-nav a:hover,
+.footer-nav a.active {
+  color: var(--accent);
 }
 
 /* ---------- responsive squeeze ----------------------------------------- */

@@ -25,9 +25,14 @@ const NAV = [
   { href: '/read',          label: 'Read' },
 ];
 
+/** Primary routes shown in the top bar on every page (7 items — never clips). */
+const PRIMARY_HREFS = new Set([
+  '/', '/fleet', '/services', '/alerts', '/tickets', '/code-health', '/read',
+]);
+
 /** Routes in the console header. The rest of NAV moves to its footer, so nothing is lost. */
 const CONSOLE_NAV = Object.freeze({
-  '/': 'command', '/fleet': 'fleet', '/services': 'services', '/supervision': 'units',
+  '/': 'command', '/fleet': 'fleet', '/services': 'services',
   '/alerts': 'alerts', '/tickets': 'tickets', '/code-health': 'code-health', '/read': 'read',
 });
 
@@ -48,17 +53,23 @@ function consoleFooter() {
   return `<footer class="ft">${links}<span class="end last-updated" hx-get="/api/card/last-updated" hx-trigger="load, every 30s" hx-swap="innerHTML"></span></footer>`;
 }
 
+function renderNavItem(item, active) {
+  const isActive = item.href === active ? ' class="active"' : '';
+  const aria = item.href === active ? ' aria-current="page"' : '';
+  // The Alerts badge mounts itself via HTMX and self-refreshes, so the count is
+  // live on every page without each page render having to compute it.
+  const badge = item.badge
+    ? `<span class="nav-badge-mount" hx-get="/api/alerts/count" hx-trigger="load, every 60s" hx-swap="innerHTML"></span>`
+    : '';
+  return `<a href="${esc(item.href)}"${isActive}${aria}>${esc(item.label)}${badge}</a>`;
+}
+
 function renderNav(active) {
-  return NAV.map((item) => {
-    const isActive = item.href === active ? ' class="active"' : '';
-    const aria = item.href === active ? ' aria-current="page"' : '';
-    // The Alerts badge mounts itself via HTMX and self-refreshes, so the count is
-    // live on every page without each page render having to compute it.
-    const badge = item.badge
-      ? `<span class="nav-badge-mount" hx-get="/api/alerts/count" hx-trigger="load, every 60s" hx-swap="innerHTML"></span>`
-      : '';
-    return `<a href="${esc(item.href)}"${isActive}${aria}>${esc(item.label)}${badge}</a>`;
-  }).join('');
+  return NAV.filter((item) => PRIMARY_HREFS.has(item.href)).map((item) => renderNavItem(item, active)).join('');
+}
+
+function renderFooterNav(active) {
+  return NAV.filter((item) => !PRIMARY_HREFS.has(item.href)).map((item) => renderNavItem(item, active)).join('');
 }
 
 /**
@@ -116,7 +127,6 @@ ${consoleChrome ? `<div class="crt">
     </a>
     <nav class="nav" aria-label="Primary">${renderNav(active)}</nav>
     <div class="header-meta">
-      ${lastUpdatedEl}
       <button class="theme-toggle" title="Toggle dark/light theme" aria-label="Toggle dark/light theme">◐</button>
     </div>
   </header>
@@ -127,7 +137,8 @@ ${consoleChrome ? `<div class="crt">
 
   <footer class="app-footer">
     <span>Heimdall v${v}</span>
-    <span>Bifröst watch</span>
+    <nav class="footer-nav" aria-label="Secondary">${renderFooterNav(active)}</nav>
+    <span>${lastUpdatedEl || 'Bifröst watch'}</span>
   </footer>`}${chartFoot}
 </body>
 </html>`;
