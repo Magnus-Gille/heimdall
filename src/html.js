@@ -488,14 +488,112 @@ function m5PctTone(pct) {
   return 'is-ok';
 }
 
-function m5HostMemoryCard(host) {
+function m5FormatTtl(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
+  const total = Math.round(seconds);
+  if (total < 60) return `${total}s`;
+  if (total < 3600) {
+    const mins = Math.floor(total / 60);
+    const rem = total % 60;
+    return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
+  }
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  return mins === 0 ? `${hrs}h` : `${hrs}h ${mins}m`;
+}
+
+function m5FormatAgeFromMs(tsMs, now = Date.now()) {
+  if (typeof tsMs !== 'number' || !Number.isFinite(tsMs) || tsMs < 0) return null;
+  const diff = now - tsMs;
+  if (diff < 0) return 'just now';
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ${mins % 60}m ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ${hours % 24}h ago`;
+}
+
+function m5RenderGpuAttribution(residency) {
+  const attr = residency && residency.gpuAttribution;
+  if (!attr || typeof attr !== 'object') return { html: '', warn: false };
+  if (attr.inUseWhileNothingResident === true) {
+    const hasBytes = typeof attr.unattributedGpuBytes === 'number'
+      && Number.isFinite(attr.unattributedGpuBytes)
+      && attr.unattributedGpuBytes > 0;
+    const suffix = hasBytes ? ` (${m5FormatGiB(attr.unattributedGpuBytes)})` : '';
+    return {
+      html: `<div class="m5-host-attribution is-warn"><span aria-hidden="true">▲</span> GPU in use with no resident models${esc(suffix)}</div>`,
+      warn: true,
+    };
+  }
+  if (attr.exceedsBaseline === true) {
+    return {
+      html: `<div class="m5-host-attribution is-warn"><span aria-hidden="true">▲</span> Unaccounted GPU: ${esc(m5FormatGiB(attr.unattributedGpuBytes))} (exceeds baseline)</div>`,
+      warn: true,
+    };
+  }
+  if (typeof attr.residentPeakBytes === 'number' && Number.isFinite(attr.residentPeakBytes) && attr.residentPeakBytes > 0) {
+    return {
+      html: `<div class="m5-host-attribution is-ok"><span aria-hidden="true">●</span> Within resident estimate (peak ${esc(m5FormatGiB(attr.residentPeakBytes))})</div>`,
+      warn: false,
+    };
+  }
+  return { html: '', warn: false };
+}
+
+function m5RenderResidentStrip(residency, now) {
+  if (!residency || !Array.isArray(residency.models)) return '';
+  if (residency.models.length === 0) {
+    return `<div class="m5-resident">
+        <div class="m5-resident-head">
+          <span class="m5-host-label">Resident models</span>
+          <span class="m5-resident-empty">No models resident</span>
+        </div>
+      </div>`;
+  }
+  const items = residency.models.map((m) => {
+    const state = (m && typeof m.state === 'string' && m.state) ? m.state : 'unknown';
+    const isErr = state === 'error' || state === 'failed';
+    const isReady = state === 'ready';
+    const tone = isErr ? 'is-crit' : (isReady ? 'is-ok' : 'is-warn');
+    const glyph = isErr ? '■' : (isReady ? '●' : '▲');
+    const metaParts = [state];
+    if (m && typeof m.activityState === 'string' && m.activityState) {
+      const countSuffix = typeof m.activeCount === 'number' && Number.isFinite(m.activeCount) && m.activeCount > 0
+        ? ` (${Math.floor(m.activeCount)})`
+        : '';
+      metaParts.push(`${m.activityState}${countSuffix}`);
+    }
+    const ttlLabel = m5FormatTtl(m && m.ttl);
+    if (ttlLabel) metaParts.push(`TTL ${ttlLabel}`);
+    const lastUseLabel = m5FormatAgeFromMs(m && m.lastUseTs, now);
+    if (lastUseLabel) metaParts.push(`used ${lastUseLabel}`);
+    return `<li class="m5-resident-item">
+        <span class="m5-resident-name"><span class="m5-resident-glyph ${tone}" aria-hidden="true">${glyph}</span>${esc(m && m.model)}</span>
+        <span class="m5-resident-meta">${esc(metaParts.join(' · '))}</span>
+      </li>`;
+  }).join('');
+  return `<div class="m5-resident">
+      <div class="m5-resident-head">
+        <span class="m5-host-label">Resident models</span>
+        <span class="m5-resident-count">${residency.models.length} loaded</span>
+      </div>
+      <ul class="m5-resident-list">${items}</ul>
+    </div>`;
+}
+
+function m5HostMemoryCard(host, residency = null, now = Date.now()) {
   const hostName = (host && host.host) || 'm5';
+  const residentStrip = m5RenderResidentStrip(residency, now);
   if (!host || !host.hasPush) {
     return `<div class="m5-host-head">
         <h3>Host memory &amp; GPU</h3>
         <span class="m5-host-pill is-stale"><span aria-hidden="true">?</span> No telemetry</span>
       </div>
-      <div class="m5-note">No fleet metrics received yet for <code>${esc(hostName)}</code>.</div>`;
+      <div class="m5-note">No fleet metrics received yet for <code>${esc(hostName)}</code>.</div>
+      ${residentStrip}`;
   }
 
   const stale = host.stale === true;
@@ -548,6 +646,7 @@ function m5HostMemoryCard(host) {
   const gpuMeta = hasGpu
     ? `${gpuPct.toFixed(1)}% allocated`
     : 'Not reported yet — update M5 fleet agent';
+  const gpuAttr = m5RenderGpuAttribution(residency);
 
   const hasOom = typeof host.oom_kill_count === 'number' && Number.isFinite(host.oom_kill_count) && host.oom_kill_count >= 0;
   const oomCount = hasOom ? Math.floor(host.oom_kill_count) : null;
@@ -582,11 +681,12 @@ function m5HostMemoryCard(host) {
         ${ramBar}
         <div class="m5-host-meta">${esc(ramMeta)}</div>
       </div>
-      <div class="m5-host-metric">
+      <div class="m5-host-metric${gpuAttr.warn ? ' is-gpu-warn' : ''}">
         <div class="m5-host-label">GPU GTT</div>
         <div class="m5-host-value">${esc(gpuVal)}</div>
         ${gpuBar}
         <div class="m5-host-meta">${esc(gpuMeta)}</div>
+        ${gpuAttr.html}
       </div>
       <div class="m5-host-metric${oomAlert ? ' is-oom-crit' : ''}">
         <div class="m5-host-label">OOM kills</div>
@@ -594,6 +694,7 @@ function m5HostMemoryCard(host) {
         <div class="m5-host-meta">${esc(oomMeta)}</div>
       </div>
     </div>
+    ${residentStrip}
     ${gpuMissingNote}
     ${footer}`;
 }

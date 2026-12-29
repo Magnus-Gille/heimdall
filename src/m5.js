@@ -244,6 +244,114 @@ async function fetchQueue(
   }
 }
 
+const RESIDENCY_MAX_MODELS = 50;
+const RESIDENCY_MAX_TEXT = 120;
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function boundedText(value, maxLen = RESIDENCY_MAX_TEXT) {
+  return typeof value === 'string' && value.length <= maxLen ? value : null;
+}
+
+/**
+ * Live GET /models/residency (HEIM-81): resident model state, activity, GPU attribution,
+ * and OOM evidence from the M5 gateway. Same monitor key and bounded validation contract as
+ * fetchOperations / fetchQueue — returns { residency } or { error }, never throws.
+ */
+async function fetchResidency(
+  baseUrl = GATEWAY_DEFAULT,
+  apiKey = process.env.HOMESERVER_GATEWAY_API_KEY,
+  opts = {},
+) {
+  const safeOpts = isPlainObject(opts) ? opts : {};
+  let ctrl;
+  let timer;
+  try {
+    const fetchImpl = safeOpts._fetch || (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
+    if (typeof fetchImpl !== 'function') return { error: 'fetch unavailable' };
+    const base = String(baseUrl).replace(/\/$/, '');
+    ctrl = new AbortController();
+    timer = setTimeout(() => ctrl.abort(), LEDGER_TIMEOUT_MS);
+    const res = await fetchImpl(`${base}/models/residency`, {
+      headers: authHeaders(apiKey),
+      signal: ctrl.signal,
+    });
+    if (res.status === 403 || res.status === 404) {
+      return { error: 'the gateway does not offer model residency yet' };
+    }
+    if (!res.ok) return { error: `residency HTTP ${res.status}` };
+    const body = await res.json();
+    if (!isPlainObject(body) || !Array.isArray(body.models) || body.models.length > RESIDENCY_MAX_MODELS) {
+      return { error: 'residency response malformed' };
+    }
+
+    const models = [];
+    for (const raw of body.models) {
+      if (!isPlainObject(raw)) return { error: 'residency response malformed' };
+      const model = boundedText(raw.model);
+      const state = boundedText(raw.state);
+      if (!model || !state) return { error: 'residency response malformed' };
+      const ttl = raw.ttl === undefined || raw.ttl === null ? null : nonNegativeNumber(raw.ttl);
+      if (raw.ttl !== undefined && raw.ttl !== null && ttl === null) {
+        return { error: 'residency response malformed' };
+      }
+      if (raw.activity !== undefined && raw.activity !== null && !isPlainObject(raw.activity)) {
+        return { error: 'residency response malformed' };
+      }
+      if (raw.lastUse !== undefined && raw.lastUse !== null && !isPlainObject(raw.lastUse)) {
+        return { error: 'residency response malformed' };
+      }
+      const activity = raw.activity || null;
+      const lastUse = raw.lastUse || null;
+      models.push({
+        model,
+        state,
+        ttl,
+        activityState: activity ? boundedText(activity.state) : null,
+        activeCount: activity ? nonNegativeNumber(activity.activeCount) : null,
+        lastUseTs: lastUse ? nonNegativeNumber(lastUse.ts) : null,
+      });
+    }
+
+    let gpuAttribution = null;
+    if (body.gpuAttribution !== undefined && body.gpuAttribution !== null) {
+      if (!isPlainObject(body.gpuAttribution)) return { error: 'residency response malformed' };
+      const g = body.gpuAttribution;
+      gpuAttribution = {
+        status: boundedText(g.status),
+        unattributedGpuBytes: nonNegativeNumber(g.unattributedGpuBytes),
+        unattributedGpuBytesMin: nonNegativeNumber(g.unattributedGpuBytesMin),
+        residentPeakBytes: nonNegativeNumber(g.residentPeakBytes),
+        baselineBytes: nonNegativeNumber(g.baselineBytes),
+        inUseWhileNothingResident: typeof g.inUseWhileNothingResident === 'boolean' ? g.inUseWhileNothingResident : null,
+        exceedsBaseline: typeof g.exceedsBaseline === 'boolean' ? g.exceedsBaseline : null,
+        mayExceedBaseline: typeof g.mayExceedBaseline === 'boolean' ? g.mayExceedBaseline : null,
+      };
+    }
+
+    let oom = null;
+    if (body.resourceEvidence !== undefined && body.resourceEvidence !== null) {
+      if (!isPlainObject(body.resourceEvidence)) return { error: 'residency response malformed' };
+      if (body.resourceEvidence.oom !== undefined && body.resourceEvidence.oom !== null) {
+        if (!isPlainObject(body.resourceEvidence.oom)) return { error: 'residency response malformed' };
+        const o = body.resourceEvidence.oom;
+        oom = {
+          status: boundedText(o.status),
+          oomKillCount: nonNegativeNumber(o.oomKillCount),
+        };
+      }
+    }
+
+    return { residency: { models, gpuAttribution, oom } };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Live GET /ledger. Best-effort: returns { report, recent } on success, or { error } on any
  * failure (unreachable / non-2xx / unparseable). NEVER throws — the card renders a clean note.
@@ -812,6 +920,7 @@ module.exports = {
   fetchHealth,
   fetchOperations,
   fetchQueue,
+  fetchResidency,
   fetchLedger,
   fetchModels,
   fetchMetrics,
