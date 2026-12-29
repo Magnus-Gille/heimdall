@@ -47,6 +47,14 @@
       "local_path": "registries/grimnir/slots.json",
       "source_git_blob": "e0a1ebb9af89b6930db96ab185be47da76b2e923",
       "sha256": "b4d9207a59732ccfb9a82b0fee5e5be0b990498534919b54ae087111181d552b"
+    },
+    {
+      "repository": "Magnus-Gille/brokkr",
+      "revision": "e0b92814db606f81e0da43a8ced3b280bae8cbb4",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/brokkr/slots.json",
+      "source_git_blob": "f2b391eb2fcfa550ae0768258fc8197c0e5e03fa",
+      "sha256": "f114f7b6521eefe568118a20e6522f967b8d68c0564a5e456da74d73399f2998"
     }
   ]
 }
