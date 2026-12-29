@@ -109,9 +109,7 @@ function decodeName(bytes) {
   catch { throw new Error('artifact contains a non-UTF-8 member name'); }
 }
 
-function parseZipArchive(input, limits = LIMITS) {
-  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input ?? []);
-  if (buffer.length < 22 || buffer.length > limits.archiveBytes) throw new Error('artifact archive size is outside the accepted bound');
+function readEndOfCentralDirectory(buffer, limits) {
   let eocd = -1;
   const searchFrom = Math.max(0, buffer.length - 22 - 0xffff);
   for (let offset = buffer.length - 22; offset >= searchFrom; offset -= 1) {
@@ -128,44 +126,117 @@ function parseZipArchive(input, limits = LIMITS) {
   if (eocd + 22 + commentLength !== buffer.length || disk !== 0 || centralDisk !== 0 || diskEntries !== entryCount
     || entryCount > limits.entries || entryCount === 0xffff || centralBytes === 0xffffffff || centralOffset === 0xffffffff
     || centralOffset + centralBytes !== eocd) throw new Error('artifact ZIP directory is unsupported or exceeds its bound');
+  return { eocd, entryCount, centralOffset };
+}
 
+function validateCentralEntryBounds(cursor, fullLength, eocd, startDisk, entry) {
+  if (cursor + fullLength > eocd || startDisk !== 0 || entry.compressedSize === 0xffffffff
+    || entry.uncompressedSize === 0xffffffff || entry.localOffset === 0xffffffff
+    || (entry.flags & ~(0x0008 | 0x0800)) !== 0 || (entry.method !== 0 && entry.method !== 8)) {
+    throw new Error('artifact ZIP entry uses unsupported flags, compression, or ZIP64');
+  }
+}
+
+function validateCentralEntryKind(name, isDirectory, externalAttributes) {
+  if (!safeArchivePath(name, { directory: isDirectory })) throw new Error('artifact contains an unsafe member path');
+  const mode = externalAttributes >>> 16;
+  const kind = mode & 0xf000;
+  if (kind === 0xa000 || (kind !== 0 && kind !== 0x8000 && kind !== 0x4000)) throw new Error('artifact contains a link or special file');
+  if ((kind === 0x4000) !== isDirectory) throw new Error('artifact member type does not match its path');
+}
+
+function validateCentralEntrySize(isDirectory, compressedSize, uncompressedSize, limits) {
+  if (isDirectory && (compressedSize !== 0 || uncompressedSize !== 0)) throw new Error('artifact directory has a payload');
+  if (!isDirectory && (uncompressedSize > limits.entryBytes || compressedSize > limits.archiveBytes)) {
+    throw new Error('artifact member exceeds its size bound');
+  }
+}
+
+function parseCentralDirectoryEntry(buffer, cursor, eocd, limits) {
+  const flags = buffer.readUInt16LE(cursor + 8);
+  const method = buffer.readUInt16LE(cursor + 10);
+  const expectedCrc = buffer.readUInt32LE(cursor + 16);
+  const compressedSize = buffer.readUInt32LE(cursor + 20);
+  const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+  const nameLength = buffer.readUInt16LE(cursor + 28);
+  const extraLength = buffer.readUInt16LE(cursor + 30);
+  const fileCommentLength = buffer.readUInt16LE(cursor + 32);
+  const startDisk = buffer.readUInt16LE(cursor + 34);
+  const externalAttributes = buffer.readUInt32LE(cursor + 38);
+  const localOffset = buffer.readUInt32LE(cursor + 42);
+  const fullLength = 46 + nameLength + extraLength + fileCommentLength;
+  const entry = { method, flags, expectedCrc, compressedSize, uncompressedSize, localOffset };
+  validateCentralEntryBounds(cursor, fullLength, eocd, startDisk, entry);
+  const name = decodeName(buffer.subarray(cursor + 46, cursor + 46 + nameLength));
+  const isDirectory = name.endsWith('/');
+  validateCentralEntryKind(name, isDirectory, externalAttributes);
+  validateCentralEntrySize(isDirectory, compressedSize, uncompressedSize, limits);
+  return { entry: { name, isDirectory, ...entry }, fullLength };
+}
+
+function parseCentralDirectory(buffer, eocd, entryCount, centralOffset, limits) {
   const entries = [];
   let cursor = centralOffset;
   let expandedBytes = 0;
   for (let index = 0; index < entryCount; index += 1) {
     if (cursor + 46 > eocd || buffer.readUInt32LE(cursor) !== 0x02014b50) throw new Error('artifact ZIP central directory is malformed');
-    const flags = buffer.readUInt16LE(cursor + 8);
-    const method = buffer.readUInt16LE(cursor + 10);
-    const expectedCrc = buffer.readUInt32LE(cursor + 16);
-    const compressedSize = buffer.readUInt32LE(cursor + 20);
-    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
-    const nameLength = buffer.readUInt16LE(cursor + 28);
-    const extraLength = buffer.readUInt16LE(cursor + 30);
-    const fileCommentLength = buffer.readUInt16LE(cursor + 32);
-    const startDisk = buffer.readUInt16LE(cursor + 34);
-    const externalAttributes = buffer.readUInt32LE(cursor + 38);
-    const localOffset = buffer.readUInt32LE(cursor + 42);
-    const fullLength = 46 + nameLength + extraLength + fileCommentLength;
-    if (cursor + fullLength > eocd || startDisk !== 0 || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff
-      || localOffset === 0xffffffff || (flags & ~(0x0008 | 0x0800)) !== 0 || method !== 0 && method !== 8) {
-      throw new Error('artifact ZIP entry uses unsupported flags, compression, or ZIP64');
-    }
-    const name = decodeName(buffer.subarray(cursor + 46, cursor + 46 + nameLength));
-    const isDirectory = name.endsWith('/');
-    if (!safeArchivePath(name, { directory: isDirectory })) throw new Error('artifact contains an unsafe member path');
-    const mode = externalAttributes >>> 16;
-    const kind = mode & 0xf000;
-    if (kind === 0xa000 || (kind !== 0 && kind !== 0x8000 && kind !== 0x4000)) throw new Error('artifact contains a link or special file');
-    if ((kind === 0x4000) !== isDirectory) throw new Error('artifact member type does not match its path');
-    if (isDirectory && (compressedSize !== 0 || uncompressedSize !== 0)) throw new Error('artifact directory has a payload');
-    if (!isDirectory && (uncompressedSize > limits.entryBytes || compressedSize > limits.archiveBytes)) throw new Error('artifact member exceeds its size bound');
-    expandedBytes += uncompressedSize;
+    const { entry, fullLength } = parseCentralDirectoryEntry(buffer, cursor, eocd, limits);
+    expandedBytes += entry.uncompressedSize;
     if (expandedBytes > limits.totalExpandedBytes) throw new Error('artifact expanded size exceeds its bound');
-    entries.push({ name, isDirectory, method, flags, expectedCrc, compressedSize, uncompressedSize, localOffset });
+    entries.push(entry);
     cursor += fullLength;
   }
   if (cursor !== eocd) throw new Error('artifact ZIP central directory has trailing data');
+  return entries;
+}
 
+function verifyLocalSizesAndCrc(entry, localCrc, localCompressedSize, localUncompressedSize) {
+  const hasDescriptor = (entry.flags & 0x0008) !== 0;
+  const matches = hasDescriptor
+    ? (localCrc === 0 || localCrc === entry.expectedCrc)
+      && (localCompressedSize === 0 || localCompressedSize === entry.compressedSize)
+      && (localUncompressedSize === 0 || localUncompressedSize === entry.uncompressedSize)
+    : localCrc === entry.expectedCrc
+      && localCompressedSize === entry.compressedSize
+      && localUncompressedSize === entry.uncompressedSize;
+  if (!matches) throw new Error('artifact ZIP local sizes or checksum disagree');
+}
+
+function verifyLocalHeader(buffer, entry, centralOffset) {
+  const offset = entry.localOffset;
+  if (offset + 30 > centralOffset || buffer.readUInt32LE(offset) !== 0x04034b50) throw new Error('artifact ZIP local member header is malformed');
+  const localFlags = buffer.readUInt16LE(offset + 6);
+  const localMethod = buffer.readUInt16LE(offset + 8);
+  const localCrc = buffer.readUInt32LE(offset + 14);
+  const localCompressedSize = buffer.readUInt32LE(offset + 18);
+  const localUncompressedSize = buffer.readUInt32LE(offset + 22);
+  const localNameLength = buffer.readUInt16LE(offset + 26);
+  const localExtraLength = buffer.readUInt16LE(offset + 28);
+  const localNameEnd = offset + 30 + localNameLength;
+  const dataStart = localNameEnd + localExtraLength;
+  const dataEnd = dataStart + entry.compressedSize;
+  if (dataStart > centralOffset || dataEnd > centralOffset || localFlags !== entry.flags || localMethod !== entry.method
+    || decodeName(buffer.subarray(offset + 30, localNameEnd)) !== entry.name) throw new Error('artifact ZIP local and central headers disagree');
+  verifyLocalSizesAndCrc(entry, localCrc, localCompressedSize, localUncompressedSize);
+  return { offset, dataStart, dataEnd };
+}
+
+function decompressEntry(buffer, entry, dataStart, dataEnd, limits) {
+  const compressed = buffer.subarray(dataStart, dataEnd);
+  let contents;
+  try {
+    contents = entry.method === 0 ? Buffer.from(compressed)
+      : zlib.inflateRawSync(compressed, { maxOutputLength: limits.entryBytes });
+  } catch {
+    throw new Error('artifact member cannot be safely decompressed');
+  }
+  if (contents.length !== entry.uncompressedSize || crc32(contents) !== entry.expectedCrc) {
+    throw new Error('artifact member checksum or length is invalid');
+  }
+  return contents;
+}
+
+function extractAndVerifyEntries(buffer, entries, centralOffset, limits) {
   const names = new Set();
   const ranges = [];
   const files = new Map();
@@ -173,47 +244,27 @@ function parseZipArchive(input, limits = LIMITS) {
   for (const entry of entries) {
     if (names.has(entry.name)) throw new Error('artifact ZIP contains a duplicate member');
     names.add(entry.name);
-    const offset = entry.localOffset;
-    if (offset + 30 > centralOffset || buffer.readUInt32LE(offset) !== 0x04034b50) throw new Error('artifact ZIP local member header is malformed');
-    const localFlags = buffer.readUInt16LE(offset + 6);
-    const localMethod = buffer.readUInt16LE(offset + 8);
-    const localCrc = buffer.readUInt32LE(offset + 14);
-    const localCompressedSize = buffer.readUInt32LE(offset + 18);
-    const localUncompressedSize = buffer.readUInt32LE(offset + 22);
-    const localNameLength = buffer.readUInt16LE(offset + 26);
-    const localExtraLength = buffer.readUInt16LE(offset + 28);
-    const localNameEnd = offset + 30 + localNameLength;
-    const dataStart = localNameEnd + localExtraLength;
-    const dataEnd = dataStart + entry.compressedSize;
-    if (dataStart > centralOffset || dataEnd > centralOffset || localFlags !== entry.flags || localMethod !== entry.method
-      || decodeName(buffer.subarray(offset + 30, localNameEnd)) !== entry.name) throw new Error('artifact ZIP local and central headers disagree');
-    if ((entry.flags & 0x0008) === 0
-      ? localCrc !== entry.expectedCrc || localCompressedSize !== entry.compressedSize || localUncompressedSize !== entry.uncompressedSize
-      : (localCrc !== 0 && localCrc !== entry.expectedCrc)
-        || (localCompressedSize !== 0 && localCompressedSize !== entry.compressedSize)
-        || (localUncompressedSize !== 0 && localUncompressedSize !== entry.uncompressedSize)) {
-      throw new Error('artifact ZIP local sizes or checksum disagree');
-    }
+    const { offset, dataStart, dataEnd } = verifyLocalHeader(buffer, entry, centralOffset);
     ranges.push([offset, dataEnd]);
     if (entry.isDirectory) {
       directories.push(entry.name);
       continue;
     }
-    const compressed = buffer.subarray(dataStart, dataEnd);
-    let contents;
-    try {
-      contents = entry.method === 0 ? Buffer.from(compressed)
-        : zlib.inflateRawSync(compressed, { maxOutputLength: limits.entryBytes });
-    } catch {
-      throw new Error('artifact member cannot be safely decompressed');
-    }
-    if (contents.length !== entry.uncompressedSize || crc32(contents) !== entry.expectedCrc) throw new Error('artifact member checksum or length is invalid');
-    files.set(entry.name, contents);
+    files.set(entry.name, decompressEntry(buffer, entry, dataStart, dataEnd, limits));
   }
   ranges.sort((a, b) => a[0] - b[0]);
   for (let index = 1; index < ranges.length; index += 1) {
     if (ranges[index][0] < ranges[index - 1][1]) throw new Error('artifact ZIP entries overlap');
   }
+  return { files, directories };
+}
+
+function parseZipArchive(input, limits = LIMITS) {
+  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input ?? []);
+  if (buffer.length < 22 || buffer.length > limits.archiveBytes) throw new Error('artifact archive size is outside the accepted bound');
+  const { eocd, entryCount, centralOffset } = readEndOfCentralDirectory(buffer, limits);
+  const entries = parseCentralDirectory(buffer, eocd, entryCount, centralOffset, limits);
+  const { files, directories } = extractAndVerifyEntries(buffer, entries, centralOffset, limits);
   return { files, directories, sha256: sha256(buffer), bytes: buffer.length };
 }
 

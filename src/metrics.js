@@ -181,22 +181,32 @@ function safeInt(str) {
   return isNaN(n) ? null : n;
 }
 
-function parseSSHOutput(output) {
-  const sections = output.split('---\n');
-  const metrics = {};
-
+function parseCpuTempSection(section, metrics) {
   // Section 0: CPU temp — one `type\ttemp` line per remote thermal zone (see
   // buildZoneEnumerateShellSnippet / scripts/nas-collect.sh), selected the
   // same way as the local read: by declared type, never by zone index
   // (issue #5). value stays null (never a false 0°C) when nothing resolves.
   try {
-    const zones = parseZoneEnumerateOutput(sections[0]);
+    const zones = parseZoneEnumerateOutput(section);
     metrics.cpu_temp = { value: selectCpuTempC(zones).value, unit: 'celsius' };
   } catch { metrics.cpu_temp = { value: null, unit: 'celsius' }; }
+}
 
-  // Section 1: meminfo
+function parseSwapMetrics(meminfo, metrics) {
+  const swapTotalMatch = meminfo.match(/SwapTotal:\s+(\d+)/);
+  const swapFreeMatch = meminfo.match(/SwapFree:\s+(\d+)/);
+  const swapTotal = swapTotalMatch ? parseInt(swapTotalMatch[1]) * 1024 : null;
+  const swapFree = swapFreeMatch ? parseInt(swapFreeMatch[1]) * 1024 : null;
+  if (swapTotal != null) {
+    metrics.swap_total = { value: swapTotal, unit: 'bytes' };
+    metrics.swap_free = { value: swapFree || 0, unit: 'bytes' };
+    metrics.swap_used_pct = { value: swapTotal > 0 ? ((swapTotal - (swapFree || 0)) / swapTotal) * 100 : 0, unit: 'percent' };
+  }
+}
+
+function parseMeminfoSection(section, metrics) {
   try {
-    const meminfo = sections[1] || '';
+    const meminfo = section || '';
     const totalMatch = meminfo.match(/MemTotal:\s+(\d+)/);
     const availMatch = meminfo.match(/MemAvailable:\s+(\d+)/);
     const total = totalMatch ? parseInt(totalMatch[1]) * 1024 : null;
@@ -210,135 +220,102 @@ function parseSSHOutput(output) {
     } else {
       metrics.mem_used_pct = { value: null, unit: 'percent' };
     }
-    // Swap
-    const swapTotalMatch = meminfo.match(/SwapTotal:\s+(\d+)/);
-    const swapFreeMatch = meminfo.match(/SwapFree:\s+(\d+)/);
-    const swapTotal = swapTotalMatch ? parseInt(swapTotalMatch[1]) * 1024 : null;
-    const swapFree = swapFreeMatch ? parseInt(swapFreeMatch[1]) * 1024 : null;
-    if (swapTotal != null) {
-      metrics.swap_total = { value: swapTotal, unit: 'bytes' };
-      metrics.swap_free = { value: swapFree || 0, unit: 'bytes' };
-      metrics.swap_used_pct = { value: swapTotal > 0 ? ((swapTotal - (swapFree || 0)) / swapTotal) * 100 : 0, unit: 'percent' };
-    }
+    parseSwapMetrics(meminfo, metrics);
   } catch { metrics.mem_used_pct = { value: null, unit: 'percent' }; }
+}
 
-  // Section 2: df output
+function parseDfRow(parts, suffix, metrics) {
+  const pct = safeFloat(parts[4]);
+  const total = safeInt(parts[1]);
+  const used = safeInt(parts[2]);
+  const avail = safeInt(parts[3]);
+  if (pct != null) metrics[`disk_used_pct_${suffix}`] = { value: pct, unit: 'percent' };
+  if (total != null) metrics[`disk_total_${suffix}`] = { value: total * 1024, unit: 'bytes' };
+  if (used != null) metrics[`disk_used_${suffix}`] = { value: used * 1024, unit: 'bytes' };
+  if (avail != null) metrics[`disk_avail_${suffix}`] = { value: avail * 1024, unit: 'bytes' };
+}
+
+function parseDfSection(section, metrics) {
   try {
-    const df = sections[2] || '';
-    const lines = df.trim().split('\n');
+    const lines = (section || '').trim().split('\n');
     for (let i = 1; i < lines.length; i++) {
       const parts = lines[i].trim().split(/\s+/);
-      if (parts[0]?.includes('mmcblk0')) {
-        const pct = safeFloat(parts[4]);
-        const total = safeInt(parts[1]);
-        const used = safeInt(parts[2]);
-        const avail = safeInt(parts[3]);
-        if (pct != null) metrics.disk_used_pct_sd = { value: pct, unit: 'percent' };
-        if (total != null) metrics.disk_total_sd = { value: total * 1024, unit: 'bytes' };
-        if (used != null) metrics.disk_used_sd = { value: used * 1024, unit: 'bytes' };
-        if (avail != null) metrics.disk_avail_sd = { value: avail * 1024, unit: 'bytes' };
-      } else if (parts[0]?.includes('sda')) {
-        const pct = safeFloat(parts[4]);
-        const total = safeInt(parts[1]);
-        const used = safeInt(parts[2]);
-        const avail = safeInt(parts[3]);
-        if (pct != null) metrics.disk_used_pct_nas = { value: pct, unit: 'percent' };
-        if (total != null) metrics.disk_total_nas = { value: total * 1024, unit: 'bytes' };
-        if (used != null) metrics.disk_used_nas = { value: used * 1024, unit: 'bytes' };
-        if (avail != null) metrics.disk_avail_nas = { value: avail * 1024, unit: 'bytes' };
-      }
+      if (parts[0]?.includes('mmcblk0')) parseDfRow(parts, 'sd', metrics);
+      else if (parts[0]?.includes('sda')) parseDfRow(parts, 'nas', metrics);
     }
   } catch { /* partial failure ok */ }
+}
 
-  // Section 3: loadavg
+function parseLoadavgSection(section, metrics) {
   try {
-    const loadavg = (sections[3] || '').trim().split(/\s+/);
-    const l1 = safeFloat(loadavg[0]);
-    const l5 = safeFloat(loadavg[1]);
-    const l15 = safeFloat(loadavg[2]);
-    metrics.load_1m = { value: l1, unit: '' };
-    metrics.load_5m = { value: l5, unit: '' };
-    metrics.load_15m = { value: l15, unit: '' };
+    const loadavg = (section || '').trim().split(/\s+/);
+    metrics.load_1m = { value: safeFloat(loadavg[0]), unit: '' };
+    metrics.load_5m = { value: safeFloat(loadavg[1]), unit: '' };
+    metrics.load_15m = { value: safeFloat(loadavg[2]), unit: '' };
   } catch { metrics.load_1m = { value: null, unit: '' }; }
+}
 
-  // Section 4: uptime
+function parseUptimeSection(section, metrics) {
   try {
-    metrics.uptime = { value: parseFloat((sections[4] || '').trim().split(/\s+/)[0]), unit: 'seconds' };
+    metrics.uptime = { value: parseFloat((section || '').trim().split(/\s+/)[0]), unit: 'seconds' };
     if (isNaN(metrics.uptime.value)) metrics.uptime.value = null;
   } catch { metrics.uptime = { value: null, unit: 'seconds' }; }
+}
 
-  // Section 5: TM sparsebundle mtime (epoch seconds)
+function parseIntField(section, key, unit, metrics, firstToken = false) {
   try {
-    const mtime = parseInt((sections[5] || '').trim());
-    if (!isNaN(mtime)) {
-      metrics.tm_last_backup = { value: mtime, unit: 'epoch' };
+    const trimmed = (section || '').trim();
+    const raw = firstToken ? trimmed.split(/\s+/)[0] : trimmed;
+    const value = parseInt(raw);
+    if (!isNaN(value)) metrics[key] = { value, unit };
+  } catch { /* ok */ }
+}
+
+function parseTextMetadataField(section, key, metaKey, metrics) {
+  try {
+    const text = (section || '').trim();
+    if (text && text !== 'N/A') {
+      metrics[key] = { value: null, unit: 'text', metadata: { [metaKey]: text } };
     }
   } catch { /* ok */ }
+}
 
-  // Section 6: TM sparsebundle size (bytes)
-  try {
-    const parts = (sections[6] || '').trim().split(/\s+/);
-    const size = parseInt(parts[0]);
-    if (!isNaN(size)) {
-      metrics.tm_size = { value: size, unit: 'bytes' };
-    }
-  } catch { /* ok */ }
-
-  // Section 7: latest munin backup filename
-  try {
-    const filename = (sections[7] || '').trim();
-    if (filename && filename !== 'N/A') {
-      metrics.munin_backup_latest = { value: null, unit: 'text', metadata: { filename } };
-    }
-  } catch { /* ok */ }
-
-  // Section 8: munin backup count
-  try {
-    const count = parseInt((sections[8] || '').trim());
-    if (!isNaN(count)) {
-      metrics.munin_backup_count = { value: count, unit: 'count' };
-    }
-  } catch { /* ok */ }
-
-  // Section 9: mimir backup log last line
-  try {
-    const line = (sections[9] || '').trim();
-    if (line && line !== 'N/A') {
-      metrics.mimir_backup_last = { value: null, unit: 'text', metadata: { line } };
-    }
-  } catch { /* ok */ }
-
-  // Section 10: Newest file mtime in mgc artifacts (epoch seconds)
+function parseBackupSections(sections, metrics) {
+  parseIntField(sections[5], 'tm_last_backup', 'epoch', metrics);
+  parseIntField(sections[6], 'tm_size', 'bytes', metrics, true);
+  parseTextMetadataField(sections[7], 'munin_backup_latest', 'filename', metrics);
+  parseIntField(sections[8], 'munin_backup_count', 'count', metrics);
+  parseTextMetadataField(sections[9], 'mimir_backup_last', 'line', metrics);
   try {
     const mtime = Math.floor(parseFloat((sections[10] || '').trim()));
     if (!isNaN(mtime) && mtime > 0) {
       metrics.mimir_sync_latest = { value: mtime, unit: 'epoch' };
     }
   } catch { /* ok */ }
+}
 
-  // Section 11: CPU frequency (kHz)
+function parseHardwareSections(sections, metrics) {
   try {
     const freq = safeFloat((sections[11] || '').trim());
     if (freq != null) metrics.cpu_freq = { value: freq / 1000, unit: 'MHz' };
   } catch { /* ok */ }
-
-  // Section 12: Throttle status
   try {
-    const line = (sections[12] || '').trim();
-    const match = line.match(/throttled=(0x[0-9a-fA-F]+)/);
+    const match = (sections[12] || '').trim().match(/throttled=(0x[0-9a-fA-F]+)/);
     if (match) metrics.cpu_throttled = { value: parseInt(match[1], 16), unit: 'bitmask' };
   } catch { /* ok */ }
-
-  // Section 13: Under-voltage
   try {
     const uv = safeInt((sections[13] || '').trim());
     if (uv != null) metrics.under_voltage = { value: uv, unit: 'boolean' };
   } catch { /* ok */ }
-
-  // Section 14: Network stats (/proc/net/dev)
   try {
-    const netDev = sections[14] || '';
-    for (const line of netDev.trim().split('\n')) {
+    const cores = safeInt((sections[18] || '').trim());
+    if (cores != null && cores > 0) metrics.cpu_cores = { value: cores, unit: 'count' };
+  } catch { /* ok */ }
+}
+
+function parseNetDevSection(section, metrics) {
+  try {
+    for (const line of (section || '').trim().split('\n')) {
       const m = line.match(/^\s*(\w+):\s*(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)/);
       if (m && (m[1] === 'eth0' || m[1] === 'tailscale0')) {
         metrics[`net_rx_bytes_${m[1]}`] = { value: parseInt(m[2]), unit: 'bytes' };
@@ -346,28 +323,21 @@ function parseSSHOutput(output) {
       }
     }
   } catch { /* ok */ }
+}
 
-  // Section 15: Block device stats (SD card)
+function parseBlockStat(section, suffix, metrics) {
   try {
-    const stat = (sections[15] || '').trim().split(/\s+/);
+    const stat = (section || '').trim().split(/\s+/);
     if (stat.length >= 7) {
-      metrics.disk_read_bytes_sd = { value: parseInt(stat[2]) * 512, unit: 'bytes' };
-      metrics.disk_write_bytes_sd = { value: parseInt(stat[6]) * 512, unit: 'bytes' };
+      metrics[`disk_read_bytes_${suffix}`] = { value: parseInt(stat[2]) * 512, unit: 'bytes' };
+      metrics[`disk_write_bytes_${suffix}`] = { value: parseInt(stat[6]) * 512, unit: 'bytes' };
     }
   } catch { /* ok */ }
+}
 
-  // Section 16: Block device stats (NAS drive)
+function parseCpuTicksSection(section, metrics) {
   try {
-    const stat = (sections[16] || '').trim().split(/\s+/);
-    if (stat.length >= 7) {
-      metrics.disk_read_bytes_nas = { value: parseInt(stat[2]) * 512, unit: 'bytes' };
-      metrics.disk_write_bytes_nas = { value: parseInt(stat[6]) * 512, unit: 'bytes' };
-    }
-  } catch { /* ok */ }
-
-  // Section 17: CPU stat line (for iowait)
-  try {
-    const cpuLine = (sections[17] || '').trim();
+    const cpuLine = (section || '').trim();
     if (cpuLine.startsWith('cpu ')) {
       const fields = cpuLine.split(/\s+/).slice(1).map(Number);
       metrics.cpu_user_ticks = { value: fields[0], unit: 'ticks' };
@@ -377,13 +347,22 @@ function parseSSHOutput(output) {
       metrics.cpu_iowait_ticks = { value: fields[4], unit: 'ticks' };
     }
   } catch { /* ok */ }
+}
 
-  // Section 18: CPU core count
-  try {
-    const cores = safeInt((sections[18] || '').trim());
-    if (cores != null && cores > 0) metrics.cpu_cores = { value: cores, unit: 'count' };
-  } catch { /* ok */ }
-
+function parseSSHOutput(output) {
+  const sections = output.split('---\n');
+  const metrics = {};
+  parseCpuTempSection(sections[0], metrics);
+  parseMeminfoSection(sections[1], metrics);
+  parseDfSection(sections[2], metrics);
+  parseLoadavgSection(sections[3], metrics);
+  parseUptimeSection(sections[4], metrics);
+  parseBackupSections(sections, metrics);
+  parseHardwareSections(sections, metrics);
+  parseNetDevSection(sections[14], metrics);
+  parseBlockStat(sections[15], 'sd', metrics);
+  parseBlockStat(sections[16], 'nas', metrics);
+  parseCpuTicksSection(sections[17], metrics);
   return metrics;
 }
 

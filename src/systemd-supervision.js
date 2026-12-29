@@ -144,62 +144,98 @@ function validateSupervisionAudit(value) {
   return { ok: errors.length === 0, errors: errors.slice(0, 100) };
 }
 
-function deriveUnitState(unit, context = {}) {
-  const codes = new Set((unit.findings || []).map((finding) => finding.code));
+function classifyPrecondition(unit, context, codes) {
+  if (context.freshness === 'fixture-replay') return { state: 'unknown', classification: 'fixture-replay' };
+  if (context.freshness === 'stale' || context.freshness === 'future') return { state: 'stale', classification: 'stale-producer' };
   const notifier = context.notifiers instanceof Map ? context.notifiers.get(`${unit.target_node_id}:${unit.scope}`) : undefined;
-  const stale = context.freshness === 'stale' || context.freshness === 'future';
-  const fixtureReplay = context.freshness === 'fixture-replay';
-  const managerUnavailable = notifier === 'absent' || notifier === 'unknown' || codes.has('failure_delivery_unavailable');
-  const absent = unit.evidence === null || codes.has('observation_missing');
-  let state = 'pass';
-  let classification = 'healthy';
-  if (fixtureReplay) { state = 'unknown'; classification = 'fixture-replay'; }
-  else if (stale) { state = 'stale'; classification = 'stale-producer'; }
-  else if (managerUnavailable) { state = 'unknown'; classification = 'manager-unavailable'; }
-  else if (absent) { state = 'unknown'; classification = 'unit-absent'; }
-  else {
-    const evidence = unit.evidence;
-    const timer = evidence.timer;
-    const failed = evidence.unit_result.active_state === 'failed'
-      || !['success', 'unknown'].includes(evidence.unit_result.result) || evidence.watchdog.result === 'timeout'
-      || evidence.oom.result === 'killed' || codes.has('restart_storm');
-    const unknown = evidence.unit_result.active_state === 'unknown' || evidence.unit_result.result === 'unknown'
-      || evidence.watchdog.result === 'unknown' || evidence.oom.result === 'unknown';
-    const neverRun = unit.workload_shape === 'timer' && timer
-      && (timer.last_run_at === null || timer.last_result === 'not-run');
-    const overdue = unit.workload_shape === 'timer' && timer
-      && (codes.has('timer_overdue') || (Number.isInteger(timer.missed_runs) && timer.missed_runs > 0));
-    const inactiveSuccess = unit.workload_shape === 'oneshot'
-      && evidence.unit_result.active_state === 'inactive' && evidence.unit_result.result === 'success';
-    const longRunningNotActive = unit.workload_shape === 'long-running'
-      && evidence.unit_result.active_state !== 'active';
-    if (failed) { state = 'fail'; classification = 'failed'; }
-    else if (overdue) { state = 'fail'; classification = 'overdue'; }
-    else if (neverRun) { state = 'unknown'; classification = 'never-run'; }
-    else if (unknown) { state = 'unknown'; classification = 'unknown'; }
-    else if (longRunningNotActive) { state = 'fail'; classification = 'not-active'; }
-    else if (unit.status === 'fail') { state = 'fail'; classification = 'failed'; }
-    else if (inactiveSuccess) classification = 'inactive-success';
+  if (notifier === 'absent' || notifier === 'unknown' || codes.has('failure_delivery_unavailable')) {
+    return { state: 'unknown', classification: 'manager-unavailable' };
   }
+  if (unit.evidence === null || codes.has('observation_missing')) {
+    return { state: 'unknown', classification: 'unit-absent' };
+  }
+  return null;
+}
+
+function isEvidenceFailed(evidence, codes) {
+  return evidence.unit_result.active_state === 'failed'
+    || !['success', 'unknown'].includes(evidence.unit_result.result)
+    || evidence.watchdog.result === 'timeout'
+    || evidence.oom.result === 'killed'
+    || codes.has('restart_storm');
+}
+
+function isEvidenceUnknown(evidence) {
+  return evidence.unit_result.active_state === 'unknown'
+    || evidence.unit_result.result === 'unknown'
+    || evidence.watchdog.result === 'unknown'
+    || evidence.oom.result === 'unknown';
+}
+
+function isTimerNeverRun(unit, timer) {
+  return unit.workload_shape === 'timer' && Boolean(timer)
+    && (timer.last_run_at === null || timer.last_result === 'not-run');
+}
+
+function isTimerOverdue(unit, timer, codes) {
+  return unit.workload_shape === 'timer' && Boolean(timer)
+    && (codes.has('timer_overdue') || (Number.isInteger(timer.missed_runs) && timer.missed_runs > 0));
+}
+
+function classifyEvidenceState(unit, codes) {
   const evidence = unit.evidence;
-  const timer = evidence && evidence.timer;
+  const timer = evidence.timer;
+  if (isEvidenceFailed(evidence, codes)) return { state: 'fail', classification: 'failed' };
+  if (isTimerOverdue(unit, timer, codes)) return { state: 'fail', classification: 'overdue' };
+  if (isTimerNeverRun(unit, timer)) return { state: 'unknown', classification: 'never-run' };
+  if (isEvidenceUnknown(evidence)) return { state: 'unknown', classification: 'unknown' };
+  if (unit.workload_shape === 'long-running' && evidence.unit_result.active_state !== 'active') {
+    return { state: 'fail', classification: 'not-active' };
+  }
+  if (unit.status === 'fail') return { state: 'fail', classification: 'failed' };
+  const inactiveSuccess = unit.workload_shape === 'oneshot'
+    && evidence.unit_result.active_state === 'inactive'
+    && evidence.unit_result.result === 'success';
+  return { state: 'pass', classification: inactiveSuccess ? 'inactive-success' : 'healthy' };
+}
+
+function formatTimerProjection(timer) {
   return {
-    targetNodeId: unit.target_node_id, scope: unit.scope, unit: unit.unit,
-    owner: unit.owner, workloadShape: unit.workload_shape, timerClass: unit.timer_class,
-    state, classification,
+    lastRunAt: timer ? timer.last_run_at : null,
+    nextRunAt: timer ? timer.next_run_at : null,
+    lastResult: timer ? timer.last_result : null,
+    missedRuns: timer ? timer.missed_runs : null,
+    lastDuration: null,
+    persistent: timer ? timer.persistent : null,
+    expectedCadence: null,
+    retryState: null,
+  };
+}
+
+function formatUnitEvidenceFields(evidence, workloadShape) {
+  const restart = evidence && evidence.restart
+    ? { count: evidence.restart.count, windowStart: evidence.restart.window_start, windowEnd: evidence.restart.window_end }
+    : null;
+  return {
     activeState: evidence ? evidence.unit_result.active_state : null,
     subState: evidence ? evidence.unit_result.sub_state : null,
     result: evidence ? evidence.unit_result.result : null,
     enabledState: null, processStartedAt: null, lastFailureAt: null, loadedRelease: null,
-    restart: evidence && evidence.restart ? { count: evidence.restart.count, windowStart: evidence.restart.window_start, windowEnd: evidence.restart.window_end } : null,
+    restart,
     watchdog: evidence ? evidence.watchdog.result : null,
     oom: evidence ? evidence.oom.result : null,
-    timer: unit.workload_shape === 'timer' ? {
-      lastRunAt: timer ? timer.last_run_at : null, nextRunAt: timer ? timer.next_run_at : null,
-      lastResult: timer ? timer.last_result : null, missedRuns: timer ? timer.missed_runs : null,
-      lastDuration: null, persistent: timer ? timer.persistent : null,
-      expectedCadence: null, retryState: null,
-    } : null,
+    timer: workloadShape === 'timer' ? formatTimerProjection(evidence && evidence.timer) : null,
+  };
+}
+
+function deriveUnitState(unit, context = {}) {
+  const codes = new Set((unit.findings || []).map((finding) => finding.code));
+  const { state, classification } = classifyPrecondition(unit, context, codes) || classifyEvidenceState(unit, codes);
+  return {
+    targetNodeId: unit.target_node_id, scope: unit.scope, unit: unit.unit,
+    owner: unit.owner, workloadShape: unit.workload_shape, timerClass: unit.timer_class,
+    state, classification,
+    ...formatUnitEvidenceFields(unit.evidence, unit.workload_shape),
     findingCodes: [...codes].sort(),
   };
 }
