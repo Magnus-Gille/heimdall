@@ -166,7 +166,8 @@ function fleetGridFragment(db, now, thresholds, opts = {}) {
 
 /** Full /fleet page (renders the grid inline, then refreshes it every 30s). */
 function fleetPage(gitVersion, db, now, thresholds) {
-  const hostnames = buildMachines(db, now, thresholds)
+  const machines = buildMachines(db, now, thresholds, { baselineVersion: gitVersion });
+  const hostnames = machines
     .filter(isActiveMachine)
     .map((m) => m.hostname);
   // NOTE: the chart card lives OUTSIDE the hx-swap grid div below — that div
@@ -193,7 +194,7 @@ function fleetPage(gitVersion, db, now, thresholds) {
       <p id="fleet-temp-chart-status" class="empty" role="status" aria-live="polite">Loading temperature data…</p>
     </div>
     <div hx-get="/api/fleet/grid" hx-trigger="every 30s" hx-swap="innerHTML">
-      ${fleetGridFragment(db, now, thresholds, { baselineVersion: gitVersion })}
+      ${fleetGridFragment(db, now, thresholds, { machines, baselineVersion: gitVersion })}
     </div>`;
   return pageShell({
     title: 'Heimdall — Fleet',

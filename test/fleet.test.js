@@ -582,4 +582,22 @@ describe('fleetPage — history range switch', () => {
     assert.match(html, /id="fleet-temp-chart"/);
     db.close();
   });
+
+  it('builds machines once per page render and preserves baselineVersion drift badges', () => {
+    const db = tmpDb();
+    handlePush(db, { ...TEST_FLEET_AUTH, body: { hostname: 'drift-node', agent_version: 'deadbee' }, now: NOW });
+    const origPrepare = db.prepare.bind(db);
+    let pageQueries = 0;
+    let gridQueries = 0;
+    db.prepare = (...args) => { gridQueries++; return origPrepare(...args); };
+    const gridHtml = fleetGridFragment(db, NOW + 1000, {}, { baselineVersion: 'abc1234' });
+    db.prepare = (...args) => { pageQueries++; return origPrepare(...args); };
+    const pageHtml = fleetPage('abc1234', db, NOW + 1000, {});
+    assert.equal(pageQueries, gridQueries, 'fleetPage must run the same single buildMachines query pass as fleetGridFragment');
+    assert.match(gridHtml, /drift-node/);
+    assert.match(pageHtml, /drift-node/);
+    assert.match(pageHtml, /data-hosts="\[&quot;drift-node&quot;\]"/);
+    assert.match(pageHtml, /agent deadbee<\/span><span class="status-badge is-warn">[\s\S]*?drift<\/span>/);
+    db.close();
+  });
 });

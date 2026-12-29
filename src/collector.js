@@ -68,6 +68,253 @@ function deriveCpuBusyRow(db, host, curFlat, timestamp) {
   return { timestamp, host, metric: 'cpu_busy_pct', value: busy, unit: 'percent', metadata: null };
 }
 
+function collectNasMetrics(db, {
+  timestamp,
+  backupDefinitions,
+  recordProbe,
+  setLastError,
+  nasIp = NAS_IP,
+  sshKey = SSH_KEY,
+  deps = {},
+}) {
+  const pingFn = deps.ping || ping;
+  const collectSSH = deps.collectRemoteViaSSH || collectRemoteViaSSH;
+  const parseSSH = deps.parseSSHOutput || parseSSHOutput;
+  const classifyRemote = deps.classifyRemoteProbePayload || classifyRemoteProbePayload;
+  const recordNasState = deps.recordState || recordState;
+  const getNasState = deps.getState || getState;
+  const syncAlert = deps.syncNasAlert || syncNasAlert;
+  const log = deps.log || console.log;
+  const logError = deps.logError || console.error;
+  const logEvt = deps.logEvent || logEvent;
+  const insertMetricRows = deps.insertMetrics || insertMetrics;
+  const checkThresholdsFn = deps.checkThresholds || checkThresholds;
+  const checkTempRocFn = deps.checkTempRateOfChange || checkTempRateOfChange;
+  const detectRebootFn = deps.detectReboot || detectReboot;
+  const checkBackupStalenessFn = deps.checkBackupStaleness || checkBackupStaleness;
+  const nowMs = deps.nowMs || (() => Date.now());
+
+  try {
+    const pingOk = pingFn(nasIp, 3);
+
+    if (!pingOk) {
+      recordProbe('nas', { status: 'failure', observedAt: nowMs() });
+      setLastError('nas: ping failed');
+      recordNasState(db, STATES.UNREACHABLE);
+      syncAlert(db, STATES.UNREACHABLE);
+      logEvt(db, 'nas', 'system', 'critical', 'NAS host unreachable (ping failed)', null, 'collector');
+      log('  NAS: unreachable (ping failed)');
+    } else {
+      let sshOutput;
+      let parsed;
+      let sshCollected = false;
+      try {
+        sshOutput = collectSSH(sshKey, nasIp);
+        parsed = parseSSH(sshOutput);
+        sshCollected = true;
+      } catch (sshErr) {
+        recordProbe('nas', { status: 'failure', observedAt: nowMs() });
+        setLastError(`nas: ${sshErr.message}`);
+        recordNasState(db, STATES.SSH_BROKEN, sshErr.message);
+        syncAlert(db, STATES.SSH_BROKEN, sshErr.message);
+        logEvt(db, 'nas', 'system', 'error',
+          'NAS reachable but SSH collection failed', sshErr.message, 'collector');
+        log('  NAS: SSH broken -', sshErr.message);
+      }
+
+      if (sshCollected) {
+        const nasEvidence = classifyRemote(sshOutput, parsed, nowMs());
+        const rows = [];
+        let failures = 0;
+        let total = 0;
+        for (const [metric, data] of Object.entries(parsed)) {
+          total++;
+          if (data.value != null || data.metadata) {
+            rows.push({
+              timestamp,
+              host: 'nas',
+              metric,
+              value: data.value,
+              unit: data.unit,
+              metadata: data.metadata || null,
+            });
+          } else if (data.unit !== 'text') {
+            failures++;
+          }
+        }
+
+        // A syntactically complete response with one or more failed probes is
+        // still partial evidence. Keep the existing NAS state detail, but also
+        // make the cycle health fail closed.
+        if (nasEvidence.status === 'success' && failures > 0) {
+          nasEvidence.status = failures >= total ? 'failure' : 'partial';
+          nasEvidence.missing = [`remote probes (${failures} failed)`];
+        }
+        recordProbe('nas', nasEvidence);
+        const nasIssues = [
+          ...(nasEvidence.missing || []),
+          ...(nasEvidence.malformed || []),
+        ];
+        if (nasEvidence.status !== 'success') {
+          setLastError(`nas: ${nasEvidence.status}${nasIssues.length ? ` (${nasIssues.join(', ')})` : ''}`);
+        }
+
+        // Derive CPU-busy % from this cycle's ticks vs. the previous cycle (before insert)
+        const nasTickFlat = {};
+        for (const [k, v] of Object.entries(parsed)) { nasTickFlat[k] = v.value; }
+        const nasBusyRow = deriveCpuBusyRow(db, 'nas', nasTickFlat, timestamp);
+        if (nasBusyRow) rows.push(nasBusyRow);
+
+        if (rows.length > 0) insertMetricRows(db, rows);
+
+        if (nasEvidence.status === 'success' && failures === 0 && total > 0) {
+          // Log recovery event if transitioning from broken state
+          const prevState = getNasState(db);
+          if (prevState.state === STATES.SSH_BROKEN || prevState.state === STATES.UNREACHABLE) {
+            logEvt(db, 'nas', 'system', 'info', 'NAS connection recovered',
+              `Previous state: ${prevState.state}`, 'collector');
+          }
+          recordNasState(db, STATES.HEALTHY);
+          syncAlert(db, STATES.HEALTHY);
+          log(`  NAS: ${rows.length} metrics collected (healthy)`);
+        } else if (total === 0 || failures >= total) {
+          recordNasState(db, STATES.DEGRADED, 'All probes failed');
+          syncAlert(db, STATES.DEGRADED, 'All probes failed', { noData: true });
+          logEvt(db, 'nas', 'system', 'error',
+            'NAS SSH succeeded but all probes failed', null, 'collector');
+          log('  NAS: degraded (all probes failed)');
+        } else {
+          const prevNasState = getNasState(db);
+          const detail = nasIssues.length
+            ? `${nasEvidence.status}: ${nasIssues.join(', ')}`
+            : `${failures} probes failed`;
+          recordNasState(db, STATES.DEGRADED, detail);
+          syncAlert(db, STATES.DEGRADED);
+          if (prevNasState.state !== STATES.DEGRADED || prevNasState.detail !== detail) {
+            logEvt(db, 'nas', 'system', 'warning',
+              `NAS degraded: ${failures} probes failed`, detail, 'collector');
+          }
+          log(`  NAS: degraded (${failures} probes failed${nasIssues.length ? `; ${detail}` : ''})`);
+        }
+
+        // Isolate post-insert checks so a throw here cannot overwrite the
+        // already-recorded NAS probe evidence, state, or collectorLastError.
+        try {
+          // Check NAS thresholds
+          const nasFlat = {};
+          for (const [k, v] of Object.entries(parsed)) { nasFlat[k] = v.value; }
+          checkThresholdsFn(db, 'nas', nasFlat);
+          checkTempRocFn(db, 'nas', nasFlat.cpu_temp);
+
+          // Detect NAS reboot
+          const prevNasUptime = db.prepare(
+            "SELECT value FROM metrics WHERE host = 'nas' AND metric = 'uptime' AND timestamp < ? ORDER BY timestamp DESC LIMIT 1"
+          ).get(timestamp);
+          if (prevNasUptime) {
+            detectRebootFn(db, 'nas', nasFlat.uptime, prevNasUptime.value);
+          }
+
+          // Check backup staleness and create events (Issue 3 + Issue 8)
+          if (parsed.tm_last_backup?.value) {
+            const tmTimestamp = new Date(parsed.tm_last_backup.value * 1000).toISOString();
+            checkBackupStalenessFn(db, 'TM Backup', tmTimestamp, backupDefinitions);
+
+            // Detect fresh TM backup (event)
+            const prevTm = db.prepare(
+              "SELECT value FROM metrics WHERE host = 'nas' AND metric = 'tm_last_backup' AND timestamp < ? ORDER BY timestamp DESC LIMIT 1"
+            ).get(timestamp);
+            if (prevTm && prevTm.value !== parsed.tm_last_backup.value) {
+              logEvt(db, 'nas', 'backup', 'info', 'TM backup detected',
+                `New backup at ${tmTimestamp}`, 'collector');
+            }
+          }
+
+          if (parsed.munin_backup_latest?.metadata?.filename) {
+            const filename = parsed.munin_backup_latest.metadata.filename;
+            const match = filename.match(/(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})/);
+            if (match) {
+              checkBackupStalenessFn(db, 'Munin DB', `${match[1]}T${match[2]}:${match[3]}:00Z`, backupDefinitions);
+            } else {
+              const dateOnly = filename.match(/(\d{4}-\d{2}-\d{2})/);
+              if (dateOnly) {
+                checkBackupStalenessFn(db, 'Munin DB', dateOnly[1] + 'T00:00:00Z', backupDefinitions);
+              }
+            }
+            // Detect new munin backup
+            const prevMunin = db.prepare(
+              "SELECT metadata FROM metrics WHERE host = 'nas' AND metric = 'munin_backup_latest' AND timestamp < ? ORDER BY timestamp DESC LIMIT 1"
+            ).get(timestamp);
+            if (prevMunin) {
+              let prevMeta = {};
+              try { prevMeta = JSON.parse(prevMunin.metadata || '{}'); } catch { /* ok */ }
+              if (prevMeta.filename !== filename) {
+                logEvt(db, 'nas', 'backup', 'info', 'Munin backup completed',
+                  `New backup: ${filename}`, 'collector');
+              }
+            }
+          }
+
+          if (parsed.mimir_sync_latest?.value) {
+            const syncTimestamp = new Date(parsed.mimir_sync_latest.value * 1000).toISOString();
+            checkBackupStalenessFn(db, 'Mímir Sync', syncTimestamp, backupDefinitions);
+          }
+
+          if (parsed.mimir_backup_last?.metadata?.line) {
+            const line = parsed.mimir_backup_last.metadata.line;
+            const match = line.match(/(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})/);
+            if (match) {
+              checkBackupStalenessFn(db, 'Mímir Backup', match[1].replace(' ', 'T') + ':00Z', backupDefinitions);
+            }
+          }
+        } catch (postErr) {
+          logError('  NAS post-collection checks failed:', postErr.message);
+        }
+      }
+    }
+  } catch (err) {
+    recordProbe('nas', { status: 'failure', observedAt: nowMs() });
+    logError('  NAS collection error:', err.message);
+    logEvt(db, 'nas', 'system', 'error', 'NAS collection error', err.message, 'collector');
+    setLastError(`nas: ${err.message}`);
+  }
+}
+
+async function runReliabilityJourneys(db, deps = {}) {
+  const insertJourney = deps.insertSyntheticJourney || require('./db').insertSyntheticJourney;
+  const muninJourney = deps.runMuninReadJourney || runMuninReadJourney;
+  const mimirJourney = deps.runMimirMetadataJourney || runMimirMetadataJourney;
+  const evalAlerts = deps.evaluateJourneyAlerts || evaluateJourneyAlerts;
+  const journeyIds = deps.journeyIds || Object.keys(JOURNEY_SPECS);
+  const version = deps.version || `heimdall@${require('../package.json').version}`;
+  const env = deps.env || process.env;
+  const log = deps.log || console.log;
+  const logError = deps.logError || console.error;
+
+  const probes = [
+    ['heimdall-munin-read', () => muninJourney({ apiKey: env.MUNIN_API_KEY, version })],
+    ['heimdall-mimir-metadata', () => mimirJourney({ baseUrl: env.MIMIR_BASE_URL, apiKey: env.MIMIR_API_KEY, version })],
+  ];
+  const summaries = await Promise.all(probes.map(async ([journeyId, runProbe]) => {
+    try {
+      const result = await runProbe();
+      insertJourney(db, result);
+      return `${result.journey_id}=${result.outcome}`;
+    } catch (err) {
+      logError(`  Reliability journey probe failed (${journeyId}):`, err.message);
+      return `${journeyId}=error`;
+    }
+  }));
+  for (const journeyId of journeyIds) {
+    try {
+      evalAlerts(db, journeyId);
+    } catch (err) {
+      logError(`  Reliability journey alert evaluation failed (${journeyId}):`, err.message);
+    }
+  }
+  log(`  Reliability journeys: ${summaries.join(' ')}`);
+  return summaries;
+}
+
 async function run() {
   const startupRegistry = loadServicesWithMeta();
   // NAS ping/SSH is a collector-owned direct probe, not a service-overlay
@@ -250,179 +497,12 @@ async function run() {
   }
 
   // 2. Collect remote metrics (NAS)
-  try {
-    const pingOk = ping(NAS_IP, 3);
-
-    if (!pingOk) {
-      recordProbe('nas', { status: 'failure', observedAt: Date.now() });
-      collectorLastError = 'nas: ping failed';
-      recordState(db, STATES.UNREACHABLE);
-      syncNasAlert(db, STATES.UNREACHABLE);
-      logEvent(db, 'nas', 'system', 'critical', 'NAS host unreachable (ping failed)', null, 'collector');
-      console.log('  NAS: unreachable (ping failed)');
-    } else {
-      let sshCollected = false;
-      try {
-        const sshOutput = collectRemoteViaSSH(SSH_KEY, NAS_IP);
-        const parsed = parseSSHOutput(sshOutput);
-        sshCollected = true;
-        const nasEvidence = classifyRemoteProbePayload(sshOutput, parsed, Date.now());
-        const rows = [];
-        let failures = 0;
-        let total = 0;
-        for (const [metric, data] of Object.entries(parsed)) {
-          total++;
-          if (data.value != null || data.metadata) {
-            rows.push({
-              timestamp,
-              host: 'nas',
-              metric,
-              value: data.value,
-              unit: data.unit,
-              metadata: data.metadata || null,
-            });
-          } else if (data.unit !== 'text') {
-            failures++;
-          }
-        }
-
-        // A syntactically complete response with one or more failed probes is
-        // still partial evidence. Keep the existing NAS state detail, but also
-        // make the cycle health fail closed.
-        if (nasEvidence.status === 'success' && failures > 0) {
-          nasEvidence.status = failures >= total ? 'failure' : 'partial';
-          nasEvidence.missing = [`remote probes (${failures} failed)`];
-        }
-        recordProbe('nas', nasEvidence);
-        const nasIssues = [
-          ...(nasEvidence.missing || []),
-          ...(nasEvidence.malformed || []),
-        ];
-        if (nasEvidence.status !== 'success') {
-          collectorLastError = `nas: ${nasEvidence.status}${nasIssues.length ? ` (${nasIssues.join(', ')})` : ''}`;
-        }
-
-        // Derive CPU-busy % from this cycle's ticks vs. the previous cycle (before insert)
-        const nasTickFlat = {};
-        for (const [k, v] of Object.entries(parsed)) { nasTickFlat[k] = v.value; }
-        const nasBusyRow = deriveCpuBusyRow(db, 'nas', nasTickFlat, timestamp);
-        if (nasBusyRow) rows.push(nasBusyRow);
-
-        if (rows.length > 0) insertMetrics(db, rows);
-
-        if (nasEvidence.status === 'success' && failures === 0 && total > 0) {
-          // Log recovery event if transitioning from broken state
-          const prevState = getState(db);
-          if (prevState.state === STATES.SSH_BROKEN || prevState.state === STATES.UNREACHABLE) {
-            logEvent(db, 'nas', 'system', 'info', 'NAS connection recovered',
-              `Previous state: ${prevState.state}`, 'collector');
-          }
-          recordState(db, STATES.HEALTHY);
-          syncNasAlert(db, STATES.HEALTHY);
-          console.log(`  NAS: ${rows.length} metrics collected (healthy)`);
-        } else if (total === 0 || failures >= total) {
-          recordState(db, STATES.DEGRADED, 'All probes failed');
-          syncNasAlert(db, STATES.DEGRADED, 'All probes failed', { noData: true });
-          logEvent(db, 'nas', 'system', 'error',
-            'NAS SSH succeeded but all probes failed', null, 'collector');
-          console.log('  NAS: degraded (all probes failed)');
-        } else {
-          const prevNasState = getState(db);
-          const detail = nasIssues.length
-            ? `${nasEvidence.status}: ${nasIssues.join(', ')}`
-            : `${failures} probes failed`;
-          recordState(db, STATES.DEGRADED, detail);
-          syncNasAlert(db, STATES.DEGRADED);
-          if (prevNasState.state !== STATES.DEGRADED || prevNasState.detail !== detail) {
-            logEvent(db, 'nas', 'system', 'warning',
-              `NAS degraded: ${failures} probes failed`, detail, 'collector');
-          }
-          console.log(`  NAS: degraded (${failures} probes failed${nasIssues.length ? `; ${detail}` : ''})`);
-        }
-
-        // Check NAS thresholds
-        const nasFlat = {};
-        for (const [k, v] of Object.entries(parsed)) { nasFlat[k] = v.value; }
-        checkThresholds(db, 'nas', nasFlat);
-        checkTempRateOfChange(db, 'nas', nasFlat.cpu_temp);
-
-        // Detect NAS reboot
-        const prevNasUptime = db.prepare(
-          "SELECT value FROM metrics WHERE host = 'nas' AND metric = 'uptime' AND timestamp < ? ORDER BY timestamp DESC LIMIT 1"
-        ).get(timestamp);
-        if (prevNasUptime) {
-          detectReboot(db, 'nas', nasFlat.uptime, prevNasUptime.value);
-        }
-
-        // Check backup staleness and create events (Issue 3 + Issue 8)
-        if (parsed.tm_last_backup?.value) {
-          const tmTimestamp = new Date(parsed.tm_last_backup.value * 1000).toISOString();
-          checkBackupStaleness(db, 'TM Backup', tmTimestamp, backupDefinitions);
-
-          // Detect fresh TM backup (event)
-          const prevTm = db.prepare(
-            "SELECT value FROM metrics WHERE host = 'nas' AND metric = 'tm_last_backup' AND timestamp < ? ORDER BY timestamp DESC LIMIT 1"
-          ).get(timestamp);
-          if (prevTm && prevTm.value !== parsed.tm_last_backup.value) {
-            logEvent(db, 'nas', 'backup', 'info', 'TM backup detected',
-              `New backup at ${tmTimestamp}`, 'collector');
-          }
-        }
-
-        if (parsed.munin_backup_latest?.metadata?.filename) {
-          const filename = parsed.munin_backup_latest.metadata.filename;
-          const match = filename.match(/(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})/);
-          if (match) {
-            checkBackupStaleness(db, 'Munin DB', `${match[1]}T${match[2]}:${match[3]}:00Z`, backupDefinitions);
-          } else {
-            const dateOnly = filename.match(/(\d{4}-\d{2}-\d{2})/);
-            if (dateOnly) {
-              checkBackupStaleness(db, 'Munin DB', dateOnly[1] + 'T00:00:00Z', backupDefinitions);
-            }
-          }
-          // Detect new munin backup
-          const prevMunin = db.prepare(
-            "SELECT metadata FROM metrics WHERE host = 'nas' AND metric = 'munin_backup_latest' AND timestamp < ? ORDER BY timestamp DESC LIMIT 1"
-          ).get(timestamp);
-          if (prevMunin) {
-            let prevMeta = {};
-            try { prevMeta = JSON.parse(prevMunin.metadata || '{}'); } catch { /* ok */ }
-            if (prevMeta.filename !== filename) {
-              logEvent(db, 'nas', 'backup', 'info', 'Munin backup completed',
-                `New backup: ${filename}`, 'collector');
-            }
-          }
-        }
-
-        if (parsed.mimir_sync_latest?.value) {
-          const syncTimestamp = new Date(parsed.mimir_sync_latest.value * 1000).toISOString();
-          checkBackupStaleness(db, 'Mímir Sync', syncTimestamp, backupDefinitions);
-        }
-
-        if (parsed.mimir_backup_last?.metadata?.line) {
-          const line = parsed.mimir_backup_last.metadata.line;
-          const match = line.match(/(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})/);
-          if (match) {
-            checkBackupStaleness(db, 'Mímir Backup', match[1].replace(' ', 'T') + ':00Z', backupDefinitions);
-          }
-        }
-      } catch (sshErr) {
-        recordProbe('nas', { status: 'failure', observedAt: Date.now() });
-        collectorLastError = `nas: ${sshErr.message}`;
-        recordState(db, STATES.SSH_BROKEN, sshErr.message);
-        // Only SSH/parse failures count; a throw in later threshold/backup checks must not page.
-        if (!sshCollected) syncNasAlert(db, STATES.SSH_BROKEN, sshErr.message);
-        logEvent(db, 'nas', 'system', 'error',
-          'NAS reachable but SSH collection failed', sshErr.message, 'collector');
-        console.log('  NAS: SSH broken -', sshErr.message);
-      }
-    }
-  } catch (err) {
-    recordProbe('nas', { status: 'failure', observedAt: Date.now() });
-    console.error('  NAS collection error:', err.message);
-    logEvent(db, 'nas', 'system', 'error', 'NAS collection error', err.message, 'collector');
-    collectorLastError = `nas: ${err.message}`;
-  }
+  collectNasMetrics(db, {
+    timestamp,
+    backupDefinitions,
+    recordProbe,
+    setLastError: (msg) => { collectorLastError = msg; },
+  });
 
   // 2b. Collect Munin DB stats
   try {
@@ -479,15 +559,7 @@ async function run() {
   // data. Producer-owned Hugin/gateway journeys arrive over the dedicated
   // ingest and are evaluated here without Heimdall impersonating those clients.
   try {
-    const { insertSyntheticJourney } = require('./db');
-    const version = `heimdall@${require('../package.json').version}`;
-    const direct = await Promise.all([
-      runMuninReadJourney({ apiKey: process.env.MUNIN_API_KEY, version }),
-      runMimirMetadataJourney({ baseUrl: process.env.MIMIR_BASE_URL, apiKey: process.env.MIMIR_API_KEY, version }),
-    ]);
-    for (const result of direct) insertSyntheticJourney(db, result);
-    for (const journeyId of Object.keys(JOURNEY_SPECS)) evaluateJourneyAlerts(db, journeyId);
-    console.log(`  Reliability journeys: ${direct.map((result) => `${result.journey_id}=${result.outcome}`).join(' ')}`);
+    await runReliabilityJourneys(db);
   } catch (err) {
     console.error('  Reliability journey cycle failed:', err.message);
   }
@@ -941,7 +1013,11 @@ async function run() {
   console.log(`[${new Date().toISOString()}] Collection cycle complete`);
 }
 
-run().catch(err => {
-  console.error('Collector fatal error:', err);
-  process.exit(1);
-});
+module.exports = { collectNasMetrics, runReliabilityJourneys };
+
+if (require.main === module) {
+  run().catch(err => {
+    console.error('Collector fatal error:', err);
+    process.exit(1);
+  });
+}

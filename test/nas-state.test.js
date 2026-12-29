@@ -171,3 +171,117 @@ describe('syncNasAlert follow-ups (HEIM-117)', () => {
     db.close();
   });
 });
+
+describe('collectNasMetrics post-SSH isolation (HEIM-117)', () => {
+  const { collectNasMetrics } = require('../src/collector');
+
+  const healthyParsed = {
+    uptime: { value: 1234, unit: 'seconds' },
+    cpu_temp: { value: 42, unit: 'C' },
+    tm_last_backup: { value: 1700000000, unit: 'epoch' },
+  };
+
+  function makeDeps(overrides = {}) {
+    return {
+      ping: () => true,
+      collectRemoteViaSSH: () => 'raw-ssh-output',
+      parseSSHOutput: () => healthyParsed,
+      classifyRemoteProbePayload: () => ({ status: 'success', observedAt: 1000 }),
+      log: () => {},
+      logError: () => {},
+      checkThresholds: () => {},
+      checkTempRateOfChange: () => {},
+      detectReboot: () => {},
+      checkBackupStaleness: () => {},
+      nowMs: () => 1000,
+      ...overrides,
+    };
+  }
+
+  it('does not overwrite healthy probe, state, or lastError when threshold checks throw', () => {
+    const db = tmpDb();
+    const probes = [];
+    const errors = [];
+    const syncCalls = [];
+    const loggedErrors = [];
+    try {
+      collectNasMetrics(db, {
+        timestamp: '2026-12-29T12:00:00.000Z',
+        backupDefinitions: {},
+        recordProbe: (name, evidence) => probes.push({ name, ...evidence }),
+        setLastError: (msg) => errors.push(msg),
+        nasIp: '192.0.2.20',
+        sshKey: '/dev/null',
+        deps: makeDeps({
+          syncNasAlert: (_db, state, detail) => syncCalls.push({ state, detail }),
+          checkThresholds: () => { throw new Error('threshold boom'); },
+          logError: (...args) => loggedErrors.push(args.join(' ')),
+        }),
+      });
+      assert.strictEqual(probes.length, 1);
+      assert.strictEqual(probes[0].status, 'success');
+      assert.strictEqual(getState(db).state, STATES.HEALTHY);
+      assert.deepStrictEqual(errors, []);
+      assert.deepStrictEqual(syncCalls, [{ state: STATES.HEALTHY, detail: undefined }]);
+      assert.ok(loggedErrors.some((line) => line.includes('threshold boom')));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('does not overwrite healthy probe, state, or lastError when backup staleness checks throw', () => {
+    const db = tmpDb();
+    const probes = [];
+    const errors = [];
+    const loggedErrors = [];
+    try {
+      collectNasMetrics(db, {
+        timestamp: '2026-12-29T12:00:00.000Z',
+        backupDefinitions: {},
+        recordProbe: (name, evidence) => probes.push({ name, ...evidence }),
+        setLastError: (msg) => errors.push(msg),
+        nasIp: '192.0.2.20',
+        sshKey: '/dev/null',
+        deps: makeDeps({
+          checkBackupStaleness: () => { throw new Error('backup boom'); },
+          logError: (...args) => loggedErrors.push(args.join(' ')),
+        }),
+      });
+      assert.strictEqual(probes.length, 1);
+      assert.strictEqual(probes[0].status, 'success');
+      assert.strictEqual(getState(db).state, STATES.HEALTHY);
+      assert.deepStrictEqual(errors, []);
+      assert.ok(loggedErrors.some((line) => line.includes('backup boom')));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('records SSH_BROKEN and alerts when collectRemoteViaSSH throws', () => {
+    const db = tmpDb();
+    const probes = [];
+    const errors = [];
+    const syncCalls = [];
+    try {
+      collectNasMetrics(db, {
+        timestamp: '2026-12-29T12:00:00.000Z',
+        backupDefinitions: {},
+        recordProbe: (name, evidence) => probes.push({ name, ...evidence }),
+        setLastError: (msg) => errors.push(msg),
+        nasIp: '192.0.2.20',
+        sshKey: '/dev/null',
+        deps: makeDeps({
+          collectRemoteViaSSH: () => { throw new Error('ssh timeout'); },
+          syncNasAlert: (_db, state, detail) => syncCalls.push({ state, detail }),
+        }),
+      });
+      assert.strictEqual(probes.length, 1);
+      assert.strictEqual(probes[0].status, 'failure');
+      assert.strictEqual(getState(db).state, STATES.SSH_BROKEN);
+      assert.deepStrictEqual(errors, ['nas: ssh timeout']);
+      assert.deepStrictEqual(syncCalls, [{ state: STATES.SSH_BROKEN, detail: 'ssh timeout' }]);
+    } finally {
+      db.close();
+    }
+  });
+});

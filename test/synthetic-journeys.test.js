@@ -383,3 +383,83 @@ describe('journey silence alert (HEIM-120)', () => {
     db.close();
   });
 });
+
+describe('runReliabilityJourneys isolation (HEIM-120)', () => {
+  const { runReliabilityJourneys } = require('../src/collector');
+  const ALL_JOURNEYS = [
+    'heimdall-munin-read',
+    'heimdall-mimir-metadata',
+    'hugin-gateway-preflight',
+    'gateway-model-readiness',
+  ];
+
+  it('persists surviving probe and evaluates all alerts when one probe rejects', async () => {
+    const inserted = [];
+    const evaluated = [];
+    const loggedErrors = [];
+    const summaries = await runReliabilityJourneys({}, {
+      journeyIds: ALL_JOURNEYS,
+      env: {},
+      version: 'test@1',
+      log: () => {},
+      logError: (...args) => loggedErrors.push(args.join(' ')),
+      runMuninReadJourney: async () => { throw new Error('munin boom'); },
+      runMimirMetadataJourney: async () => outcome('heimdall-mimir-metadata'),
+      insertSyntheticJourney: (_db, row) => inserted.push(row.journey_id),
+      evaluateJourneyAlerts: (_db, id) => evaluated.push(id),
+    });
+    assert.deepEqual(inserted, ['heimdall-mimir-metadata']);
+    assert.deepEqual(evaluated, ALL_JOURNEYS);
+    assert.deepEqual(summaries, ['heimdall-munin-read=error', 'heimdall-mimir-metadata=pass']);
+    assert.ok(loggedErrors.some((line) => line.includes('munin boom')));
+  });
+
+  it('persists surviving probe and evaluates all alerts when one insert throws', async () => {
+    const inserted = [];
+    const evaluated = [];
+    const loggedErrors = [];
+    const summaries = await runReliabilityJourneys({}, {
+      journeyIds: ALL_JOURNEYS,
+      env: {},
+      version: 'test@1',
+      log: () => {},
+      logError: (...args) => loggedErrors.push(args.join(' ')),
+      runMuninReadJourney: async () => outcome('heimdall-munin-read'),
+      runMimirMetadataJourney: async () => outcome('heimdall-mimir-metadata'),
+      insertSyntheticJourney: (_db, row) => {
+        if (row.journey_id === 'heimdall-munin-read') throw new Error('insert boom');
+        inserted.push(row.journey_id);
+      },
+      evaluateJourneyAlerts: (_db, id) => evaluated.push(id),
+    });
+    assert.deepEqual(inserted, ['heimdall-mimir-metadata']);
+    assert.deepEqual(evaluated, ALL_JOURNEYS);
+    assert.deepEqual(summaries, ['heimdall-munin-read=error', 'heimdall-mimir-metadata=pass']);
+    assert.ok(loggedErrors.some((line) => line.includes('insert boom')));
+  });
+
+  it('still evaluates gateway-model-readiness when an earlier journey alert evaluation throws', async () => {
+    const evaluated = [];
+    const loggedErrors = [];
+    await runReliabilityJourneys({}, {
+      journeyIds: ALL_JOURNEYS,
+      env: {},
+      version: 'test@1',
+      log: () => {},
+      logError: (...args) => loggedErrors.push(args.join(' ')),
+      runMuninReadJourney: async () => outcome('heimdall-munin-read'),
+      runMimirMetadataJourney: async () => outcome('heimdall-mimir-metadata'),
+      insertSyntheticJourney: () => {},
+      evaluateJourneyAlerts: (_db, id) => {
+        if (id === 'heimdall-munin-read') throw new Error('eval boom');
+        evaluated.push(id);
+      },
+    });
+    assert.deepEqual(evaluated, [
+      'heimdall-mimir-metadata',
+      'hugin-gateway-preflight',
+      'gateway-model-readiness',
+    ]);
+    assert.ok(loggedErrors.some((line) => line.includes('eval boom')));
+  });
+});
