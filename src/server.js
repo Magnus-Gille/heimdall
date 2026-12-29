@@ -72,6 +72,7 @@ const { mcpSnapshot } = require('./mcp-probe');
 const { ticketSystemSnapshot } = require('./ticket-system');
 const { getObjectiveHistory, readObjectiveSourceState } = require('./code-health/store');
 const { DEFAULT_SUBJECTIVE_SOURCE_CONFIG, readSubjectiveEvidence, filterSubjectiveEvidence } = require('./code-health/munin-export');
+const { resolveEvidenceRefs: defaultResolveEvidenceRefs } = require('./code-health/evidence-refs');
 const { loadCodeHealthRuntimeConfig } = require('./code-health/runtime-config');
 const { buildCodeHealthView, codeHealthPage, registeredRepositories } = require('./render/code-health');
 const { getHardwareTelemetry } = require('./hardware-telemetry');
@@ -111,7 +112,9 @@ const codeHealthRead = {
   getObjectiveHistory: codeHealthProviders.getObjectiveHistory || getObjectiveHistory,
   readObjectiveSourceState: codeHealthProviders.readObjectiveSourceState || readObjectiveSourceState,
   readSubjectiveEvidence: codeHealthProviders.readSubjectiveEvidence || readSubjectiveEvidence,
-  resolveEvidenceRefs: codeHealthProviders.resolveEvidenceRefs || (() => ({})),
+  resolveEvidenceRefs: codeHealthProviders.resolveEvidenceRefs || defaultResolveEvidenceRefs,
+  getSprintMarkers: codeHealthProviders.getSprintMarkers
+    || ((_db, opts) => plane.getSprintMarkersForRepo(opts?.repoName, { since: opts?.since, asOf: opts?.asOf })),
 };
 
 // Reconcile fleet membership from Grimnir's canonical node registry. Observed-
@@ -922,8 +925,19 @@ async function loadCodeHealthView(query = {}) {
     moduleRefs: selectedModuleRefs,
     cohort: requestedCohort,
   });
-  const sprintMarkers = typeof codeHealthProviders.getSprintMarkers === 'function'
-    ? await codeHealthProviders.getSprintMarkers(db, { repoOwner: repo.owner, repoName: repo.name }) : [];
+  let sprintMarkers = [];
+  try {
+    const loadedMarkers = await codeHealthRead.getSprintMarkers(db, {
+      repoOwner: repo.owner,
+      repoName: repo.name,
+      days,
+      since: objectiveHistory?.since,
+      asOf: asOf.toISOString(),
+    });
+    if (Array.isArray(loadedMarkers)) sprintMarkers = loadedMarkers;
+  } catch {
+    sprintMarkers = [];
+  }
   return {
     view: buildCodeHealthView({
       repoName: repo.name,

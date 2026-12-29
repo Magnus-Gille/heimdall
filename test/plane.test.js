@@ -3,7 +3,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { buildSnapshot, createPlaneClient, listAll, weekStart } = require('../src/plane');
+const { buildSnapshot, buildSprintMarkers, createPlaneClient, listAll, weekStart, MAX_SPRINT_MARKERS } = require('../src/plane');
 const { ticketsPage } = require('../src/render/tickets');
 
 const NOW = Date.parse('2026-11-18T12:00:00Z');
@@ -242,5 +242,114 @@ describe('resilience', () => {
     assert.equal(new Date(weekStart(Date.parse('2026-11-22T23:59:59Z'))).toISOString(), '2026-11-16T00:00:00.000Z'); // Sunday
     assert.equal(new Date(weekStart(Date.parse('2026-11-23T00:00:00Z'))).toISOString(), '2026-11-23T00:00:00.000Z'); // Monday
     assert.equal(new Date(weekStart(Date.parse('2027-01-01T12:00:00Z'))).toISOString(), '2026-12-28T00:00:00.000Z');
+  });
+});
+
+describe('sprint markers', () => {
+  it('filters invalid/archived cycles, sorts chronologically, sanitizes labels, and caps count', () => {
+    const project = {
+      identifier: 'HEIM',
+      name: 'Heimdall',
+      cycles: [
+        { name: 'Sprint\n\t2\x00', start_date: '2026-11-10', end_date: '2026-11-24' },
+        { name: 'Sprint 1', start_date: '2026-10-20', end_date: '2026-11-03' },
+        { name: 'Archived', start_date: '2026-11-01', end_date: '2026-11-05', archived_at: '2026-11-06T00:00:00Z' },
+        { name: 'Undated', start_date: null, end_date: '2026-11-10' },
+        { name: 'Inverted', start_date: '2026-11-20', end_date: '2026-11-10' },
+        { name: 'X'.repeat(120), start_date: '2026-11-25', end_date: '2026-12-09' },
+      ],
+    };
+    const markers = buildSprintMarkers(project, { now: NOW });
+    assert.equal(markers.length, 3);
+    assert.deepEqual(markers.map((m) => m.label), ['Sprint 1', 'Sprint 2', 'X'.repeat(80)]);
+    assert.equal(markers[0].active, false);
+    assert.equal(markers[1].active, true);
+    assert.equal(markers[1].source, 'plane-cycle');
+    assert.equal(markers[1].project, 'HEIM');
+    assert.equal(markers[1].start, '2026-11-10T00:00:00.000Z');
+    assert.equal(markers[1].end, '2026-11-24T00:00:00.000Z');
+
+    const windowed = buildSprintMarkers(project, { since: '2026-11-15T00:00:00Z', asOf: '2026-11-20T00:00:00Z', now: NOW });
+    assert.deepEqual(windowed.map((m) => m.label), ['Sprint 2']);
+
+    const many = {
+      identifier: 'HEIM',
+      cycles: Array.from({ length: 30 }, (_, i) => {
+        const d = new Date(Date.UTC(2026, 0, 1 + i * 7)).toISOString().slice(0, 10);
+        const e = new Date(Date.UTC(2026, 0, 5 + i * 7)).toISOString().slice(0, 10);
+        return { name: `C${i + 1}`, start_date: d, end_date: e };
+      }),
+    };
+    const capped = buildSprintMarkers(many, { now: NOW });
+    assert.equal(capped.length, MAX_SPRINT_MARKERS);
+    assert.equal(capped[0].label, 'C7');
+    assert.equal(capped.at(-1).label, 'C30');
+  });
+
+  it('maps repo slugs to Plane projects and degrades gracefully when unconfigured or cycles fail', async () => {
+    const unconfigured = createPlaneClient({ env: {}, fetchImpl: async () => { throw new Error('should not fetch'); } });
+    assert.deepEqual(unconfigured.getSprintMarkersForRepo('heimdall'), []);
+
+    const env = {
+      PLANE_BASE_URL: 'http://plane.test',
+      PLANE_API_KEY: 'secret',
+      PLANE_PROJECTS: 'HEIM,INFER,MUNIN,TOKEN,GRIM,BROKKR,SAGA',
+    };
+    let cycleStatus = 200;
+    const projects = [
+      { id: 'p-heim', identifier: 'HEIM', name: 'heimdall' },
+      { id: 'p-infer', identifier: 'INFER', name: 'Gille Inference' },
+      { id: 'p-munin', identifier: 'MUNIN', name: 'munin-memory' },
+      { id: 'p-token', identifier: 'TOKEN', name: 'tokenatlas' },
+      { id: 'p-grim', identifier: 'GRIM', name: 'grimnir' },
+      { id: 'p-brokkr', identifier: 'BROKKR', name: 'brokkr' },
+      { id: 'p-saga', identifier: 'SAGA', name: 'SagaScript' },
+    ];
+    const fetchImpl = async (url) => {
+      const p = new URL(url).pathname;
+      if (p.endsWith('/projects/')) return { ok: true, status: 200, json: async () => ({ results: projects }) };
+      if (p.endsWith('/states/')) return { ok: true, status: 200, json: async () => ({ results: STATES }) };
+      if (p.endsWith('/issues/')) return { ok: true, status: 200, json: async () => ({ results: [{ state: 's-s' }] }) };
+      if (p.endsWith('/cycles/')) {
+        if (cycleStatus !== 200) return { ok: false, status: cycleStatus };
+        const proj = projects.find((x) => p.includes(`/${x.id}/`));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ results: [{ name: `${proj.identifier} Sprint 1`, start_date: '2026-11-10', end_date: '2026-11-24' }] }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ results: [] }) };
+    };
+
+    const client = createPlaneClient({ env, fetchImpl, now: () => NOW });
+    // Cold cache returns [] immediately without blocking
+    assert.deepEqual(client.getSprintMarkersForRepo('heimdall'), []);
+    await client.refresh();
+
+    for (const [slug, id] of [
+      ['heimdall', 'HEIM'],
+      ['gille-inference', 'INFER'],
+      ['munin-memory', 'MUNIN'],
+      ['tokenatlas', 'TOKEN'],
+      ['grimnir', 'GRIM'],
+      ['brokkr', 'BROKKR'],
+      ['sagascript', 'SAGA'],
+    ]) {
+      const m = client.getSprintMarkersForRepo(slug);
+      assert.equal(m.length, 1, slug);
+      assert.equal(m[0].label, `${id} Sprint 1`);
+      assert.equal(m[0].active, true);
+    }
+    assert.deepEqual(client.getSprintMarkersForRepo('unknown-repo'), []);
+
+    // Non-2xx on /cycles/ during cold refresh must not break project/issue fetching
+    cycleStatus = 404;
+    const partialClient = createPlaneClient({ env: { ...env, PLANE_PROJECTS: 'HEIM' }, fetchImpl, now: () => NOW });
+    const res = await partialClient.get();
+    assert.equal(res.snapshot.projects.length, 1);
+    assert.equal(res.snapshot.totals.total, 1);
+    assert.deepEqual(res.errors, []);
+    assert.deepEqual(partialClient.getSprintMarkersForRepo('heimdall'), []);
   });
 });
