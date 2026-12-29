@@ -952,6 +952,17 @@ async function run() {
     console.error('  OOM alert check failed:', err.message);
   }
 
+  // 9b-1c. Fleet systemd restart-loop / failed service & unproxied model-server alerts (HEIM-81).
+  try {
+    const { evaluateServiceAlerts } = require('./fleet/service-alerts');
+    const svcAlerts = evaluateServiceAlerts(db);
+    if (svcAlerts.fired.length || svcAlerts.resolved.length) {
+      console.log(`  Service alerts: firing ${svcAlerts.fired.length}, resolved ${svcAlerts.resolved.length}`);
+    }
+  } catch (err) {
+    console.error('  Service alert check failed:', err.message);
+  }
+
   // 9b-2. Close alerts nothing can resolve any more. Runs AFTER every evaluator
   // above, so a live condition has already refreshed its observation stamp this
   // cycle and cannot be reaped. This is the class fix for alerts orphaned by a

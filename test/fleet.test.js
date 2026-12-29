@@ -158,6 +158,59 @@ describe('validate.validatePushPayload', () => {
     assert.deepEqual(r.value.extra, extra);
   });
 
+  it('validates and bounds services and unproxied_model_servers, dropping command-line fields', () => {
+    const services = Array.from({ length: 70 }, (_, i) => ({
+      unit: `svc-${i}.service`,
+      scope: i % 2 === 0 ? 'system' : 'user',
+      state: i === 0 ? 'failed' : 'active',
+      sub_state: i === 0 ? 'failed' : 'running',
+      memory_bytes: 1024 * (i + 1) + 0.9,
+      started_at: '2026-12-29T10:00:00+02:00',
+      restarts: i === 0 ? 7 : 0,
+      exec_start: '/usr/bin/secret --token=abc',
+      cmdline: 'secret',
+      env: { API_KEY: 'no' },
+    }));
+    services.unshift({ unit: 'bad unit; rm -rf /', scope: 'system', state: 'active' });
+
+    const unproxied = Array.from({ length: 14 }, (_, i) => ({
+      comm: 'llama-server',
+      memory_bytes: 4096 * (i + 1),
+      unit: `session-${i}.scope`,
+      args: ['--api-key=secret'],
+      pid: 1000 + i,
+    }));
+
+    const r = validatePushPayload({
+      hostname: 'm5',
+      services,
+      unproxied_model_servers: unproxied,
+    });
+    assert.equal(r.ok, true);
+    assert.equal(r.value.services.length, 60);
+    assert.deepEqual(r.value.services[0], {
+      unit: 'svc-0.service',
+      scope: 'system',
+      state: 'failed',
+      sub_state: 'failed',
+      memory_bytes: 1024,
+      started_at: '2026-12-29T08:00:00.000Z',
+      restarts: 7,
+    });
+    assert.equal(r.value.unproxied_model_servers.length, 10);
+    assert.deepEqual(r.value.unproxied_model_servers[0], {
+      comm: 'llama-server',
+      memory_bytes: 4096,
+      unit: 'session-0.scope',
+    });
+    assert.ok(Buffer.byteLength(JSON.stringify(r.value), 'utf8') < 16 * 1024);
+  });
+
+  it('rejects non-array services or unproxied_model_servers', () => {
+    assert.equal(validatePushPayload({ hostname: 'm5', services: {} }).ok, false);
+    assert.equal(validatePushPayload({ hostname: 'm5', unproxied_model_servers: 'ollama' }).ok, false);
+  });
+
   it('bounds disk count, mount length, and disk percentages', () => {
     const disk = Array.from({ length: 40 }, (_, i) => ({
       mount: `/${'x'.repeat(250)}-${i}`,
@@ -273,6 +326,48 @@ describe('ingest.handlePush (integration)', () => {
     assert.equal(latest.cpu_pct, 42.5);
     assert.equal(latest.temp_cpu_c, 64.2);
     assert.deepEqual(JSON.parse(latest.extra), extra);
+    db.close();
+  });
+
+  it('persists bounded services and unproxied_model_servers in fleet_metrics.extra while keeping older pushes compatible', () => {
+    const db = tmpDb();
+    const r1 = handlePush(db, {
+      ...TEST_FLEET_AUTH,
+      body: {
+        hostname: 'm5',
+        cpu_pct: 10,
+        services: [{
+          unit: 'gille-inference.service',
+          scope: 'system',
+          state: 'active',
+          sub_state: 'running',
+          memory_bytes: 2048 * 1024 * 1024,
+          started_at: ago(3600),
+          restarts: 0,
+        }],
+        unproxied_model_servers: [{
+          comm: 'ollama',
+          memory_bytes: 512 * 1024 * 1024,
+          unit: 'ollama.service',
+        }],
+      },
+      now: NOW,
+    });
+    assert.equal(r1.status, 200);
+    const stored = JSON.parse(getLatestFleetMetric(db, 'm5').extra);
+    assert.equal(stored.services.length, 1);
+    assert.equal(stored.services[0].unit, 'gille-inference.service');
+    assert.equal(stored.unproxied_model_servers.length, 1);
+    assert.equal(stored.unproxied_model_servers[0].comm, 'ollama');
+
+    // Legacy push without services keeps working and does not carry stale services forward.
+    const r2 = handlePush(db, {
+      ...TEST_FLEET_AUTH,
+      body: { hostname: 'm5', cpu_pct: 12 },
+      now: NOW + 1000,
+    });
+    assert.equal(r2.status, 200);
+    assert.equal(getLatestFleetMetric(db, 'm5').extra, null);
     db.close();
   });
 

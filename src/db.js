@@ -1069,11 +1069,25 @@ const FLEET_SERIES_COLS = new Set(['cpu_pct', 'ram_used_pct', 'temp_cpu_c', 'tem
  */
 function recordFleetPush(db, p, receivedAt, opts = {}) {
   const ts = p.ts || receivedAt;
-  // Capability evidence is a bounded agent observation retained alongside the
-  // existing extensible telemetry map. It does not confer topology/workload
-  // authority on Heimdall and is intentionally not promoted into host config.
-  const extra = p.capability_contract && p.capability_contract.evidence
-    ? { ...(p.extra || {}), capability_evidence: p.capability_contract.evidence }
+  // Capability evidence and bounded systemd/model-server metadata are stored
+  // alongside the existing extensible telemetry map without altering schema.
+  // None of them confer topology/workload authority on Heimdall.
+  const hasStructuredExtras = Boolean(
+    (p.capability_contract && p.capability_contract.evidence)
+    || p.services !== undefined
+    || p.unproxied_model_servers !== undefined
+  );
+  const extra = hasStructuredExtras
+    ? {
+      ...(p.extra || {}),
+      ...(p.capability_contract && p.capability_contract.evidence
+        ? { capability_evidence: p.capability_contract.evidence }
+        : {}),
+      ...(p.services !== undefined ? { services: p.services } : {}),
+      ...(p.unproxied_model_servers !== undefined
+        ? { unproxied_model_servers: p.unproxied_model_servers }
+        : {}),
+    }
     : p.extra;
   const managedMembership = Array.isArray(opts.configuredHostnames);
   const aliases = opts.aliases && typeof opts.aliases === 'object' ? opts.aliases : {};
