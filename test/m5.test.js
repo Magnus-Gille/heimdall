@@ -12,6 +12,7 @@ const {
   KNOWN_MODELS,
   fetchHealth,
   fetchOperations,
+  fetchResidency,
   fetchModels,
   summarizeModels,
   fetchMetrics,
@@ -731,6 +732,161 @@ async function testFetchHealthContract() {
   console.log('  PASS: fetchHealth checks the live unauthenticated health endpoint');
 }
 
+const LIVE_RESIDENCY = {
+  models: [
+    {
+      model: 'qwen3-30b-instruct',
+      state: 'ready',
+      ttl: 1800,
+      classification: 'unknown',
+      activity: {
+        state: 'idle',
+        reason: null,
+        coverage: 'all_backend_traffic',
+        activeCount: 0,
+        observedAtMs: 1798553554340,
+      },
+      lastUse: {
+        ts: 1798553041454,
+        route: '/v1/chat/completions',
+        outcome: 'ok',
+      },
+      secretField: 'strip-me',
+    },
+  ],
+  hostMemory: {
+    status: 'available',
+    memTotalBytes: 131738509312,
+    memAvailableBytes: 90811219968,
+    cmaFreeBytes: 295645184,
+    gttUsedBytes: 33120329728,
+    gttTotalBytes: 107374182400,
+    gttAccounting: 'unattributed',
+  },
+  gpuAttribution: {
+    status: 'attributed',
+    reason: null,
+    unattributedGpuBytes: 33120329728,
+    unattributedGpuBytesMin: 0,
+    residentGttMinBytes: 0,
+    residentPeakBytes: 37580963840,
+    residentWithoutEstimate: 0,
+    baselineBytes: 4294967296,
+    inUseWhileNothingResident: false,
+    exceedsBaseline: false,
+    mayExceedBaseline: true,
+    estimateBasis: 'declared_peak_and_gtt_min',
+    residencyCheck: 'model_ids_only',
+  },
+  resourceEvidence: {
+    admissionMode: 'shadow',
+    oom: {
+      status: 'available',
+      oomKillCount: 0,
+      observedAt: '2026-12-29T14:12:34.335Z',
+    },
+  },
+};
+
+async function testFetchResidencyValidPayload() {
+  let seenUrl;
+  let seenAuth;
+  const result = await fetchResidency('http://m5.test/', 'monitor-key', {
+    _fetch: async (url, opts) => {
+      seenUrl = url;
+      seenAuth = opts.headers.Authorization;
+      return { ok: true, status: 200, json: async () => LIVE_RESIDENCY };
+    },
+  });
+  assert.strictEqual(seenUrl, 'http://m5.test/models/residency');
+  assert.strictEqual(seenAuth, 'Bearer monitor-key');
+  assert.deepStrictEqual(result.residency, {
+    models: [{
+      model: 'qwen3-30b-instruct',
+      state: 'ready',
+      ttl: 1800,
+      activityState: 'idle',
+      activeCount: 0,
+      lastUseTs: 1798553041454,
+    }],
+    gpuAttribution: {
+      status: 'attributed',
+      unattributedGpuBytes: 33120329728,
+      unattributedGpuBytesMin: 0,
+      residentPeakBytes: 37580963840,
+      baselineBytes: 4294967296,
+      inUseWhileNothingResident: false,
+      exceedsBaseline: false,
+      mayExceedBaseline: true,
+    },
+    oom: {
+      status: 'available',
+      oomKillCount: 0,
+    },
+  });
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(result.residency.models[0], 'secretField'), false);
+
+  // Oversized activity.state string is nulled (no arbitrary strings > 120 chars leak through).
+  const overlong = await fetchResidency('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, status: 200, json: async () => ({
+      models: [{ model: 'm1', state: 'ready', activity: { state: 'x'.repeat(121), activeCount: 1 } }],
+    }) }),
+  });
+  assert.strictEqual(overlong.residency.models[0].activityState, null);
+  assert.strictEqual(overlong.residency.models[0].activeCount, 1);
+  assert.strictEqual(overlong.residency.gpuAttribution, null);
+  assert.strictEqual(overlong.residency.oom, null);
+  console.log('  PASS: fetchResidency validates and normalizes the live payload');
+}
+
+async function testFetchResidencyHttpErrors() {
+  for (const status of [403, 404]) {
+    const r = await fetchResidency('http://m5.test', 'k', {
+      _fetch: async () => ({ ok: false, status }),
+    });
+    assert.strictEqual(r.error, 'the gateway does not offer model residency yet');
+  }
+  const r500 = await fetchResidency('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: false, status: 500 }),
+  });
+  assert.strictEqual(r500.error, 'residency HTTP 500');
+  console.log('  PASS: fetchResidency handles 403/404/500 cleanly');
+}
+
+async function testFetchResidencyMalformedAndNetwork() {
+  const tooMany = Array.from({ length: 51 }, (_, i) => ({ model: `m${i}`, state: 'ready' }));
+  const badPayloads = [
+    null,
+    [],
+    {},
+    { models: 'nope' },
+    { models: tooMany },
+    { models: [null] },
+    { models: [{ model: '', state: 'ready' }] },
+    { models: [{ model: 'x'.repeat(121), state: 'ready' }] },
+    { models: [{ model: 'm1', state: 'x'.repeat(121) }] },
+    { models: [{ model: 'm1', state: 'ready', ttl: -1 }] },
+    { models: [{ model: 'm1', state: 'ready', activity: 'bad' }] },
+    { models: [{ model: 'm1', state: 'ready', lastUse: [] }] },
+    { models: [], gpuAttribution: 'bad' },
+    { models: [], resourceEvidence: 'bad' },
+    { models: [], resourceEvidence: { oom: [] } },
+  ];
+  for (const body of badPayloads) {
+    const r = await fetchResidency('http://m5.test', 'k', {
+      _fetch: async () => ({ ok: true, status: 200, json: async () => body }),
+    });
+    assert.strictEqual(r.error, 'residency response malformed');
+  }
+  const net = await fetchResidency('http://m5.test', 'k', {
+    _fetch: async () => { throw new Error('ECONNREFUSED'); },
+  });
+  assert.strictEqual(net.error, 'ECONNREFUSED');
+  const nullOpts = await fetchResidency('http://m5.test', 'k', null);
+  assert.strictEqual(typeof nullOpts.error, 'string');
+  console.log('  PASS: fetchResidency rejects malformed payloads and catches network errors');
+}
+
 async function main() {
   console.log('M5 dashboard data-layer tests:');
   testResistsPrototypePollutionKeys();
@@ -779,6 +935,9 @@ async function main() {
   await testFetchOperationsContract();
   await testFetchOperationsRejectsMalformed();
   await testFetchHealthContract();
+  await testFetchResidencyValidPayload();
+  await testFetchResidencyHttpErrors();
+  await testFetchResidencyMalformedAndNetwork();
   console.log('\nAll M5 dashboard tests passed.');
 }
 

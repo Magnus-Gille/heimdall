@@ -223,7 +223,16 @@ async function renderPanel(panel, deps = {}) {
       try {
         row = db ? getLatestFleet(db, host) : null;
       } catch { /* render empty state */ }
-      return html.m5HostMemoryCard(buildHostMemorySnapshot(host, row, now));
+      let residency = null;
+      if (typeof m5.fetchResidency === 'function') {
+        try {
+          const result = await m5.fetchResidency(base);
+          residency = result && result.residency ? result.residency : null;
+        } catch {
+          residency = null;
+        }
+      }
+      return html.m5HostMemoryCard(buildHostMemorySnapshot(host, row, now), residency, now);
     }
 
     case 'queue': {

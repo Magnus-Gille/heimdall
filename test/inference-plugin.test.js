@@ -188,6 +188,195 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('m5'));
   });
 
+  it('host-memory: renders resident models and calm GPU attribution from /models/residency', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:30.000Z',
+      cpu_pct: 20,
+      ram_total_mb: 131072,
+      ram_used_mb: 40960,
+      ram_used_pct: 31.3,
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 33120329728,
+        gpu_mem_total_bytes: 107374182400,
+        oom_kill_count: 0,
+      }),
+    };
+    const m5 = fakeM5({
+      fetchResidency: async () => ({
+        residency: {
+          models: [{
+            model: 'qwen3-30b-instruct',
+            state: 'ready',
+            ttl: 1800,
+            activityState: 'idle',
+            activeCount: 0,
+            lastUseTs: now - (8 * 60 * 1000),
+          }],
+          gpuAttribution: {
+            status: 'attributed',
+            unattributedGpuBytes: 33120329728,
+            unattributedGpuBytesMin: 0,
+            residentPeakBytes: 37580963840,
+            baselineBytes: 4294967296,
+            inUseWhileNothingResident: false,
+            exceedsBaseline: false,
+            mayExceedBaseline: true,
+          },
+          oom: { status: 'available', oomKillCount: 0 },
+        },
+      }),
+    });
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      m5,
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('Within resident estimate (peak 35.0 GiB)'));
+    assert.ok(html.includes('m5-host-attribution is-ok'));
+    assert.ok(!html.includes('is-gpu-warn'));
+    assert.ok(html.includes('Resident models'));
+    assert.ok(html.includes('1 loaded'));
+    assert.ok(html.includes('qwen3-30b-instruct'));
+    assert.ok(html.includes('ready · idle · TTL 30m · used 8m ago'));
+  });
+
+  it('host-memory: warns on exceedsBaseline GPU attribution', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:30.000Z',
+      cpu_pct: 55,
+      ram_total_mb: 131072,
+      ram_used_mb: 65536,
+      ram_used_pct: 50,
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 50 * (1024 ** 3),
+        gpu_mem_total_bytes: 100 * (1024 ** 3),
+        oom_kill_count: 0,
+      }),
+    };
+    const m5 = fakeM5({
+      fetchResidency: async () => ({
+        residency: {
+          models: [{
+            model: '<b>x</b>',
+            state: 'loading',
+            ttl: 45,
+            activityState: 'active',
+            activeCount: 2,
+            lastUseTs: null,
+          }],
+          gpuAttribution: {
+            status: 'attributed',
+            unattributedGpuBytes: 12.5 * (1024 ** 3),
+            unattributedGpuBytesMin: 8 * (1024 ** 3),
+            residentPeakBytes: 35 * (1024 ** 3),
+            baselineBytes: 4 * (1024 ** 3),
+            inUseWhileNothingResident: false,
+            exceedsBaseline: true,
+            mayExceedBaseline: true,
+          },
+          oom: { status: 'available', oomKillCount: 0 },
+        },
+      }),
+    });
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      m5,
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('is-gpu-warn'));
+    assert.ok(html.includes('m5-host-attribution is-warn'));
+    assert.ok(html.includes('Unaccounted GPU: 12.5 GiB (exceeds baseline)'));
+    assert.ok(html.includes('&lt;b&gt;x&lt;/b&gt;') && !html.includes('<b>x</b>'));
+    assert.ok(html.includes('loading · active (2) · TTL 45s'));
+  });
+
+  it('host-memory: warns on inUseWhileNothingResident and shows No models resident', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:30.000Z',
+      cpu_pct: 5,
+      ram_total_mb: 131072,
+      ram_used_mb: 20480,
+      ram_used_pct: 15.6,
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 16 * (1024 ** 3),
+        gpu_mem_total_bytes: 100 * (1024 ** 3),
+        oom_kill_count: 0,
+      }),
+    };
+    const m5 = fakeM5({
+      fetchResidency: async () => ({
+        residency: {
+          models: [],
+          gpuAttribution: {
+            status: 'attributed',
+            unattributedGpuBytes: 16 * (1024 ** 3),
+            unattributedGpuBytesMin: 16 * (1024 ** 3),
+            residentPeakBytes: 0,
+            baselineBytes: 4 * (1024 ** 3),
+            inUseWhileNothingResident: true,
+            exceedsBaseline: true,
+            mayExceedBaseline: true,
+          },
+          oom: { status: 'available', oomKillCount: 0 },
+        },
+      }),
+    });
+    const html = await renderPanel(panel('host-memory'), {
+      db: {},
+      m5,
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.ok(html.includes('is-gpu-warn'));
+    assert.ok(html.includes('GPU in use with no resident models (16.0 GiB)'));
+    assert.ok(html.includes('No models resident'));
+  });
+
+  it('host-memory: degrades gracefully when fetchResidency is absent, errors, or throws', async () => {
+    const now = Date.parse('2026-12-29T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-29T11:59:30.000Z',
+      cpu_pct: 10,
+      ram_total_mb: 131072,
+      ram_used_mb: 32768,
+      ram_used_pct: 25,
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 32 * (1024 ** 3),
+        gpu_mem_total_bytes: 100 * (1024 ** 3),
+        oom_kill_count: 0,
+      }),
+    };
+    for (const m5 of [
+      {},
+      fakeM5({ fetchResidency: async () => ({ error: 'residency HTTP 503' }) }),
+      fakeM5({ fetchResidency: async () => { throw new Error('boom'); } }),
+    ]) {
+      const html = await renderPanel(panel('host-memory'), {
+        db: {},
+        m5,
+        descriptor: DESCRIPTOR,
+        getLatestFleetMetric: () => row,
+        now,
+      });
+      assert.ok(html.includes('Host memory &amp; GPU'));
+      assert.ok(html.includes('32.0 GiB / 100.0 GiB'));
+      assert.ok(!html.includes('m5-resident'));
+      assert.ok(!html.includes('m5-host-attribution'));
+    }
+  });
+
   it('overview: shows live state and the three basic usage answers', async () => {
     const m5 = fakeM5({
       fetchHealth: async () => ({ ok: true }),
