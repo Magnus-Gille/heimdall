@@ -478,4 +478,160 @@ describe('code-health UI: unsupported slot hiding and custom metrics (HEIM-133)'
     assert.match(ciRack[2], /PR CI wall time p50/);
     assert.match(ciRack[2], /14\.5<\/b><small>min<\/small>/);
   });
+
+  it('renders 5 additional quality metrics in a secondary strip below the 5 core gauges without crowding the top row (HEIM-134)', () => {
+    const coreComplex = {
+      kind: 'snapshot', snapshot_id: 'ref:c1', commit: COMMIT, observed_at: NOW, collected_at: NOW,
+      status: 'measured', current_status: 'measured', unit: 'functions', series_key: 'cx-v1',
+      payload: { threshold: 10, eligible_functions: 120, above_threshold_functions: 6 },
+    };
+    const coreUnused = {
+      kind: 'snapshot', snapshot_id: 'ref:u1', commit: COMMIT, observed_at: NOW, collected_at: NOW,
+      status: 'measured', current_status: 'measured', unit: 'candidates', series_key: 'un-v1',
+      payload: { candidate_count: 8, validated_count: 0, false_positive_count: 0, uncertain_count: 8, graph_status: 'unqualified' },
+    };
+    const coreCoverage = {
+      kind: 'snapshot', snapshot_id: 'ref:v1', commit: COMMIT, observed_at: NOW, collected_at: NOW,
+      status: 'measured', current_status: 'measured', unit: 'lines', series_key: 'cov-v1',
+      payload: { measure: 'lines', covered: 820, eligible: 1000, emitted_source_files: 40, eligible_source_files: 40, source_inventory: 'exported-only' },
+    };
+    const coreCi = {
+      kind: 'snapshot', snapshot_id: 'ref:ci1', commit: COMMIT, observed_at: NOW, collected_at: NOW,
+      status: 'measured', current_status: 'measured', unit: 'runs', series_key: 'ci-v1',
+      payload: { expected_run_count: 10, window_start: '2026-12-01T00:00:00Z', window_end: NOW, runs: Array.from({ length: 10 }, () => ({ overall_conclusion: 'success' })) },
+    };
+    const coreRegr = {
+      kind: 'snapshot', snapshot_id: 'ref:rg1', commit: COMMIT, observed_at: NOW, collected_at: NOW,
+      status: 'unknown', current_status: 'unknown', reason: 'not-collected', payload: null,
+    };
+
+    const extraMetrics = [
+      {
+        slot_ref: 'ref:slot-review-findings',
+        metric: 'review_findings',
+        custom: true,
+        label: 'Pre-merge review findings',
+        short_label: 'review',
+        help: 'P0/P1/P2 findings per PR before merge.',
+        unit: 'findings/PR',
+        direction: 'lower_is_better',
+        latest: customPoint({ id: 'rf2', at: NOW, value: 1.4, unit: 'findings/PR', series: 'rf-v1', details: { p0: 0, p1: 3, p2: 11, prs_reviewed: 10 } }),
+        points: [
+          customPoint({ id: 'rf1', at: '2026-12-10T12:00:00Z', value: 2.2, unit: 'findings/PR', series: 'rf-v1', commit: 'b'.repeat(40) }),
+          customPoint({ id: 'rf2', at: NOW, value: 1.4, unit: 'findings/PR', series: 'rf-v1', details: { p0: 0, p1: 3, p2: 11, prs_reviewed: 10 } }),
+        ],
+      },
+      {
+        slot_ref: 'ref:slot-hotspots',
+        metric: 'hotspots',
+        custom: true,
+        label: 'Hotspots',
+        short_label: 'hotspots',
+        help: 'Files above churn x complexity threshold.',
+        unit: 'files',
+        direction: 'lower_is_better',
+        latest: customPoint({ id: 'hs1', at: NOW, value: 4, unit: 'files', series: 'hs-v1', details: { max_score: 184, p95_score: 92 } }),
+        points: [customPoint({ id: 'hs1', at: NOW, value: 4, unit: 'files', series: 'hs-v1', details: { max_score: 184, p95_score: 92 } })],
+      },
+      {
+        slot_ref: 'ref:slot-god-files',
+        metric: 'god_files',
+        custom: true,
+        label: 'God-files (>1000 LOC)',
+        short_label: 'god-files',
+        help: 'Source files exceeding 1,000 lines.',
+        unit: 'files',
+        direction: 'lower_is_better',
+        latest: customPoint({ id: 'gf1', at: NOW, value: 3, unit: 'files', series: 'gf-v1', details: { max_lines: 1840, p95_lines: 780 } }),
+        points: [customPoint({ id: 'gf1', at: NOW, value: 3, unit: 'files', series: 'gf-v1', details: { max_lines: 1840, p95_lines: 780 } })],
+      },
+      {
+        slot_ref: 'ref:slot-test-speed',
+        metric: 'test_suite_duration',
+        custom: true,
+        label: 'Test suite duration',
+        short_label: 'test p50',
+        help: 'Median CI test duration and flaky rate.',
+        unit: 's',
+        direction: 'lower_is_better',
+        latest: customPoint({ id: 'ts1', at: NOW, value: 94.5, unit: 's', series: 'ts-v1', details: { p95_seconds: 142, flaky_rate_pct: 1.5 } }),
+        points: [customPoint({ id: 'ts1', at: NOW, value: 94.5, unit: 's', series: 'ts-v1', details: { p95_seconds: 142, flaky_rate_pct: 1.5 } })],
+      },
+      {
+        slot_ref: 'ref:slot-coupling',
+        metric: 'module_coupling',
+        custom: true,
+        label: 'Circular dependencies',
+        short_label: 'cycles',
+        help: 'Circular import cycles and module fan-in/fan-out.',
+        unit: 'cycles',
+        direction: 'lower_is_better',
+        latest: { kind: 'snapshot', status: 'unknown', current_status: 'unknown', reason: 'not-collected', observed_at: NOW, collected_at: NOW, payload: null },
+        points: [],
+      },
+    ];
+
+    const coreOnlyHistory = {
+      repo_owner: 'Magnus-Gille',
+      repo_name: 'gille-inference',
+      window_days: 90,
+      since: '2026-09-30T12:00:00.000Z',
+      as_of: NOW,
+      retention_months: 6,
+      slots: [
+        { slot_ref: 'ref:slot-complex-functions', metric: 'complex_functions', latest: coreComplex, points: [coreComplex] },
+        { slot_ref: 'ref:slot-unused-candidates', metric: 'unused_candidates', latest: coreUnused, points: [coreUnused] },
+        { slot_ref: 'ref:slot-coverage', metric: 'coverage', latest: coreCoverage, points: [coreCoverage] },
+        { slot_ref: 'ref:slot-ci-first-attempt', metric: 'ci_first_attempt', latest: coreCi, points: [coreCi] },
+        { slot_ref: 'ref:slot-confirmed-regressions', metric: 'confirmed_regressions', latest: coreRegr, points: [coreRegr] },
+      ],
+    };
+
+    // Repo without custom metrics omits the secondary strip cleanly.
+    const coreOnlyView = buildCodeHealthView({
+      repoName: 'gille-inference',
+      days: 90,
+      objectiveHistory: coreOnlyHistory,
+      subjective: emptySubjective(),
+      now: new Date(NOW),
+    });
+    const coreOnlyHtml = codeHealthPage('v', coreOnlyView);
+    assert.doesNotMatch(coreOnlyHtml, /class="ch-extra"/);
+    assert.doesNotMatch(coreOnlyHtml, /Additional quality metrics/);
+
+    // Repo with 5 core + 5 additional metrics keeps top row at 5 and renders a secondary strip below.
+    const fullView = buildCodeHealthView({
+      repoName: 'gille-inference',
+      days: 90,
+      objectiveHistory: { ...coreOnlyHistory, slots: [...coreOnlyHistory.slots, ...extraMetrics] },
+      subjective: emptySubjective(),
+      now: new Date(NOW),
+    });
+    const fullHtml = codeHealthPage('v', fullView);
+    const primaryMatch = fullHtml.match(/<div class="rack" data-cols="(\d+|many)">([\s\S]*?)<\/div>\s*<section class="ch-extra"/);
+    assert.ok(primaryMatch, 'primary rack should precede secondary strip');
+    assert.equal(primaryMatch[1], '5', 'top row stays at 5 core gauges');
+    assert.match(primaryMatch[2], /Complex functions/);
+    assert.doesNotMatch(primaryMatch[2], /Pre-merge review findings|Hotspots|God-files/);
+
+    const extraMatch = fullHtml.match(/<section class="ch-extra" aria-label="Additional quality metrics">[\s\S]*?<div class="rack is-secondary" data-cols="(\d+|many)">([\s\S]*?)<\/div><\/section>\s*<div class="duo">/);
+    assert.ok(extraMatch, 'secondary strip should render below top rack and above duo');
+    assert.equal(extraMatch[1], '5', 'secondary strip renders all 5 additional quality metrics');
+    assert.match(extraMatch[2], /Pre-merge review findings/);
+    assert.match(extraMatch[2], /−0\.8 better/);
+    assert.match(extraMatch[2], /Hotspots/);
+    assert.match(extraMatch[2], /God-files/);
+    assert.match(extraMatch[2], /Test suite duration/);
+    assert.match(extraMatch[2], /94\.5<\/b><small>s<\/small>/);
+    assert.match(extraMatch[2], /Circular dependencies/);
+    assert.match(extraMatch[2], /<p class="muted">unknown<\/p>/);
+
+    // Objective measurements remain strictly separated from subjective worker observations (changeability-1.0).
+    assert.match(fullHtml, /observations --rubric changeability-1\.0/);
+    assert.match(fullHtml, /Worker opinion\. Never combined with the measurements\./);
+    // Bounded detail fields render in full evidence.
+    assert.match(fullHtml, /Max lines/);
+    assert.match(fullHtml, /1840/);
+    assert.match(fullHtml, /Flaky rate pct/);
+  });
 });

@@ -182,6 +182,10 @@ html:not([data-status]) .crt { --status-ok: var(--crt-green); --status-warn: var
 .rack[data-cols="1"] .rs, .rack[data-cols="2"] .rs, .rack[data-cols="many"] .rs { padding-top: 0; }
 .rack[data-cols="3"] .rs { padding-top: 0; } .rack[data-cols="3"] .rs:nth-child(1), .rack[data-cols="3"] .rs:nth-child(3) { padding-top: 24px; }
 .rack[data-cols="4"] .rs { padding-top: 0; } .rack[data-cols="4"] .rs:nth-child(1), .rack[data-cols="4"] .rs:nth-child(4) { padding-top: 28px; }
+.ch-extra { padding: 26px 32px 0; }
+.ch-extra-h { font-size: 12px; color: var(--text-muted); margin: 0 0 14px; padding-top: 16px; border-top: 1px solid var(--crt-grid-strong); }
+.rack.is-secondary { padding: 0; }
+.rack.is-secondary .rs { padding-top: 0; }
 .rs-t { position: relative; aspect-ratio: 1; border-radius: 50%; }
 .rs-t > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; } .rs-t path { fill: none; }
 .rs-g { stroke: var(--grat-major); stroke-width: 3; } .rs-l { stroke: var(--tc); stroke-width: 8; stroke-linejoin: round; } .rs-b { stroke: var(--tc); stroke-width: 28; opacity: 0.16; stroke-linejoin: round; } .rs-c { stroke: var(--crt-text-bright); stroke-width: 4; } .rs-k { stroke: var(--crt-amber); stroke-width: 4; stroke-dasharray: 14 12; }
@@ -214,7 +218,7 @@ html:not([data-status]) .crt { --status-ok: var(--crt-green); --status-warn: var
   .side { padding: 20px 8px 0; } .tty-in { padding: 24px 20px 20px; font-size: 12px; } .ln { white-space: pre-wrap; } .side .tty { height: 400px; }
   .kgrp { justify-content: center; } .ops { padding: 18px 18px 0; } .dw { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .pj .x { display: none; } .opt { padding: 10px 1ch; } .pj td, .pj tbody th { padding-top: 11px; padding-bottom: 11px; }
-  .rack, .rack[data-cols] { grid-template-columns: 1fr 1fr; gap: 26px 14px; padding: 18px 16px 0; } .rack .rs:nth-child(n) { padding-top: 0; } .duo { grid-template-columns: minmax(0, 1fr); gap: 44px; padding: 34px 18px 0; } .lg .x { display: none; }
+  .rack, .rack[data-cols] { grid-template-columns: 1fr 1fr; gap: 26px 14px; padding: 18px 16px 0; } .rack .rs:nth-child(n) { padding-top: 0; } .ch-extra { padding: 22px 16px 0; } .rack.is-secondary { padding: 0; } .duo { grid-template-columns: minmax(0, 1fr); gap: 44px; padding: 34px 18px 0; } .lg .x { display: none; }
   .xp { grid-template-rows: auto auto auto; } .xp-b { grid-template-columns: minmax(0, 1fr); padding: 0 16px; } .xp-g { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 8px; } .xp-k { padding: 10px 16px; } .xp:is(.xp) .plot { --scope-h: 300px; --gut-l: 78px; --gut-r: 96px; padding: 22px 4px; } .fhit { left: 82px; right: 100px; }
   .ft .end { margin-left: 0; }
 }
