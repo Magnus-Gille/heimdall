@@ -476,6 +476,128 @@ function m5OverviewCard({ health, usage, error }) {
     <div class="m5-usage-foot">Admitted inference requests recorded by the gateway · request time is wall-clock, not GPU load · newest day first</div>`;
 }
 
+function m5FormatGiB(bytes) {
+  if (bytes == null || typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—';
+  return `${(bytes / (1024 ** 3)).toFixed(1)} GiB`;
+}
+
+function m5PctTone(pct) {
+  if (!Number.isFinite(pct)) return 'is-stale';
+  if (pct >= 92) return 'is-crit';
+  if (pct >= 80) return 'is-warn';
+  return 'is-ok';
+}
+
+function m5HostMemoryCard(host) {
+  const hostName = (host && host.host) || 'm5';
+  if (!host || !host.hasPush) {
+    return `<div class="m5-host-head">
+        <h3>Host memory &amp; GPU</h3>
+        <span class="m5-host-pill is-stale"><span aria-hidden="true">?</span> No telemetry</span>
+      </div>
+      <div class="m5-note">No fleet metrics received yet for <code>${esc(hostName)}</code>.</div>`;
+  }
+
+  const stale = host.stale === true;
+  const ageLabel = host.ageLabel || 'just now';
+  const freshnessPill = stale
+    ? `<span class="m5-host-pill is-warn"><span aria-hidden="true">▲</span> Stale · ${esc(ageLabel)}</span>`
+    : `<span class="m5-host-pill is-ok"><span aria-hidden="true">●</span> Live · ${esc(ageLabel)}</span>`;
+
+  const hasCpu = typeof host.cpu_pct === 'number' && Number.isFinite(host.cpu_pct);
+  const cpuVal = hasCpu ? `${host.cpu_pct.toFixed(1)}%` : '—';
+  const loadParts = [host.load_1, host.load_5, host.load_15]
+    .filter((v) => typeof v === 'number' && Number.isFinite(v))
+    .map((v) => v.toFixed(2));
+  const cpuMetaParts = [];
+  if (loadParts.length) cpuMetaParts.push(`load ${loadParts.join(' · ')}`);
+  if (typeof host.temp_cpu_c === 'number' && Number.isFinite(host.temp_cpu_c)) {
+    cpuMetaParts.push(`${host.temp_cpu_c.toFixed(1)}°C`);
+  }
+  const cpuMeta = cpuMetaParts.length ? cpuMetaParts.join(' · ') : 'No load/temp reported';
+
+  const hasRam = typeof host.ram_used_mb === 'number' && Number.isFinite(host.ram_used_mb)
+    && typeof host.ram_total_mb === 'number' && Number.isFinite(host.ram_total_mb) && host.ram_total_mb > 0;
+  const ramPct = typeof host.ram_used_pct === 'number' && Number.isFinite(host.ram_used_pct)
+    ? Math.max(0, Math.min(100, host.ram_used_pct))
+    : (hasRam ? Math.max(0, Math.min(100, (host.ram_used_mb / host.ram_total_mb) * 100)) : null);
+  const ramVal = hasRam
+    ? `${m5FormatGiB(host.ram_used_mb * 1024 * 1024)} / ${m5FormatGiB(host.ram_total_mb * 1024 * 1024)}`
+    : (ramPct != null ? `${ramPct.toFixed(1)}%` : '—');
+  const ramMetaParts = [];
+  if (typeof host.mem_available_bytes === 'number' && Number.isFinite(host.mem_available_bytes) && host.mem_available_bytes >= 0) {
+    ramMetaParts.push(`${m5FormatGiB(host.mem_available_bytes)} available`);
+  }
+  if (typeof host.cma_free_bytes === 'number' && Number.isFinite(host.cma_free_bytes) && host.cma_free_bytes >= 0) {
+    ramMetaParts.push(`CMA ${m5FormatGiB(host.cma_free_bytes)} free`);
+  }
+  const ramBar = ramPct != null
+    ? `<div class="m5-mem-track" role="progressbar" aria-label="Host RAM usage" aria-valuenow="${ramPct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><span class="m5-mem-fill ${m5PctTone(ramPct)}" style="width:${ramPct.toFixed(1)}%"></span></div>`
+    : '';
+  const ramMeta = ramMetaParts.length
+    ? ramMetaParts.join(' · ')
+    : (ramPct != null ? `${ramPct.toFixed(1)}% used` : 'No RAM telemetry reported');
+
+  const hasGpu = typeof host.gpu_mem_used_bytes === 'number' && Number.isFinite(host.gpu_mem_used_bytes) && host.gpu_mem_used_bytes >= 0
+    && typeof host.gpu_mem_total_bytes === 'number' && Number.isFinite(host.gpu_mem_total_bytes) && host.gpu_mem_total_bytes > 0;
+  const gpuPct = hasGpu ? Math.max(0, Math.min(100, (host.gpu_mem_used_bytes / host.gpu_mem_total_bytes) * 100)) : null;
+  const gpuVal = hasGpu ? `${m5FormatGiB(host.gpu_mem_used_bytes)} / ${m5FormatGiB(host.gpu_mem_total_bytes)}` : '—';
+  const gpuBar = hasGpu
+    ? `<div class="m5-mem-track" role="progressbar" aria-label="GPU GTT memory usage" aria-valuenow="${gpuPct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100"><span class="m5-mem-fill ${m5PctTone(gpuPct)}" style="width:${gpuPct.toFixed(1)}%"></span></div>`
+    : '';
+  const gpuMeta = hasGpu
+    ? `${gpuPct.toFixed(1)}% allocated`
+    : 'Not reported yet — update M5 fleet agent';
+
+  const hasOom = typeof host.oom_kill_count === 'number' && Number.isFinite(host.oom_kill_count) && host.oom_kill_count >= 0;
+  const oomCount = hasOom ? Math.floor(host.oom_kill_count) : null;
+  const oomAlert = hasOom && oomCount > 0;
+  const oomVal = hasOom
+    ? (oomAlert ? `▲ ${oomCount}` : `${oomCount}`)
+    : '—';
+  const oomMeta = hasOom
+    ? (oomAlert ? `${oomCount === 1 ? '1 OOM kill' : `${oomCount} OOM kills`} since boot` : 'No OOM kills since boot')
+    : 'Not reported yet';
+
+  const gpuMissingNote = (!hasGpu || !hasOom)
+    ? `<div class="m5-note m5-host-missing">Extended GPU/OOM counters are not present in the latest push from <code>${esc(hostName)}</code>.</div>`
+    : '';
+  const footer = host.receivedAt
+    ? `<div class="m5-usage-foot">Fleet telemetry from <code>${esc(hostName)}</code> · updated ${esc(ageLabel)}</div>`
+    : '';
+
+  return `<div class="m5-host-head">
+      <h3>Host memory &amp; GPU</h3>
+      ${freshnessPill}
+    </div>
+    <div class="m5-host-grid">
+      <div class="m5-host-metric">
+        <div class="m5-host-label">CPU</div>
+        <div class="m5-host-value">${esc(cpuVal)}</div>
+        <div class="m5-host-meta">${esc(cpuMeta)}</div>
+      </div>
+      <div class="m5-host-metric">
+        <div class="m5-host-label">Host RAM</div>
+        <div class="m5-host-value">${esc(ramVal)}</div>
+        ${ramBar}
+        <div class="m5-host-meta">${esc(ramMeta)}</div>
+      </div>
+      <div class="m5-host-metric">
+        <div class="m5-host-label">GPU GTT</div>
+        <div class="m5-host-value">${esc(gpuVal)}</div>
+        ${gpuBar}
+        <div class="m5-host-meta">${esc(gpuMeta)}</div>
+      </div>
+      <div class="m5-host-metric${oomAlert ? ' is-oom-crit' : ''}">
+        <div class="m5-host-label">OOM kills</div>
+        <div class="m5-host-value${oomAlert ? ' is-crit' : (hasOom ? ' is-ok' : '')}">${esc(oomVal)}</div>
+        <div class="m5-host-meta">${esc(oomMeta)}</div>
+      </div>
+    </div>
+    ${gpuMissingNote}
+    ${footer}`;
+}
+
 // usage: summarizeUsageMetrics() output | null; error: optional string.
 // Renders aggregate totals + a per-model usage table + admission/rate-limit/outcome breakdowns.
 // CONTENT-BLIND: every value comes from the gateway's aggregate /metrics (no per-user/content).
@@ -1269,6 +1391,7 @@ module.exports = {
   m5SimpleModelsCard,
   m5QueueCard,
   m5OverviewCard,
+  m5HostMemoryCard,
   m5UsageCard,
   huginTasksCard,
   taskHistoryCard,
