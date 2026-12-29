@@ -116,6 +116,87 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('67%'), 'request-share comparison is explicit');
     assert.ok(html.indexOf('2026-08-17') < html.indexOf('2026-08-16'), 'newest day renders first');
     assert.ok(html.includes('No activity'), 'zero days are explicit rather than looking like missing data');
+    assert.ok(!html.includes('Direct inference vs harness delegation'), 'omits workload-surface split cleanly when absent from older gateways');
+  });
+
+  it('overview: renders 24h and 7d direct inference vs harness delegation split when present', async () => {
+    const m5 = fakeM5({
+      fetchHealth: async () => ({ ok: true }),
+      fetchOperations: async () => ({ summary: {
+        generatedAt: '2026-12-29T12:00:00.000Z', activeRequests: 0,
+        lastUsedAt: '2026-12-29T11:50:00.000Z',
+        last24Hours: { requests: 5, requestTimeMs: 360_000 },
+        last24HoursByTier: {
+          owner: { requests: 5, requestTimeMs: 360_000 },
+          guest: { requests: 0, requestTimeMs: 0 },
+          other: { requests: 0, requestTimeMs: 0 },
+        },
+        last24HoursBySurface: {
+          directApi: { requests: 2, requestTimeMs: 90_000 },
+          mcp: { requests: 1, requestTimeMs: 30_000 },
+          delegate: { requests: 1, requestTimeMs: 60_000 },
+          harness: { requests: 1, requestTimeMs: 180_000 },
+        },
+        last7Days: { requests: 10, requestTimeMs: 900_000 },
+        last7DaysBySurface: {
+          directApi: { requests: 3, requestTimeMs: 150_000 },
+          mcp: { requests: 1, requestTimeMs: 30_000 },
+          delegate: { requests: 2, requestTimeMs: 120_000 },
+          harness: { requests: 4, requestTimeMs: 600_000 },
+        },
+        daily: [
+          { date: '2026-12-29', requests: 5, requestTimeMs: 360_000 },
+        ],
+      } }),
+    });
+    const html = await renderPanel(panel('overview'), { m5, descriptor: DESCRIPTOR });
+    assert.ok(html.includes('Direct inference vs harness delegation'));
+    assert.ok(html.includes('Last 24 hours: direct inference 60%, harness delegation 40%'));
+    assert.ok(html.includes('Direct inference</span><strong>3 requests (60%)</strong>'));
+    assert.ok(html.includes('2m request time · API 2 · MCP 1'));
+    assert.ok(html.includes('Harness delegation</span><strong>2 requests (40%)</strong>'));
+    assert.ok(html.includes('4m request time · Delegate 1 · Harness 1'));
+    assert.ok(html.includes('Last 7 days: direct inference 40%, harness delegation 60%'));
+    assert.ok(html.includes('Direct inference</span><strong>4 requests (40%)</strong>'));
+    assert.ok(html.includes('3m request time · API 3 · MCP 1'));
+    assert.ok(html.includes('Harness delegation</span><strong>6 requests (60%)</strong>'));
+    assert.ok(html.includes('12m request time · Delegate 2 · Harness 4'));
+  });
+
+  it('overview: handles zero-request workload-surface windows cleanly', async () => {
+    const m5 = fakeM5({
+      fetchHealth: async () => ({ ok: true }),
+      fetchOperations: async () => ({ summary: {
+        generatedAt: '2026-12-29T12:00:00.000Z', activeRequests: 0,
+        lastUsedAt: null,
+        last24Hours: { requests: 0, requestTimeMs: 0 },
+        last24HoursByTier: {
+          owner: { requests: 0, requestTimeMs: 0 },
+          guest: { requests: 0, requestTimeMs: 0 },
+          other: { requests: 0, requestTimeMs: 0 },
+        },
+        last24HoursBySurface: {
+          directApi: { requests: 0, requestTimeMs: 0 },
+          mcp: { requests: 0, requestTimeMs: 0 },
+          delegate: { requests: 0, requestTimeMs: 0 },
+          harness: { requests: 0, requestTimeMs: 0 },
+        },
+        last7Days: { requests: 2, requestTimeMs: 45_000 },
+        last7DaysBySurface: {
+          directApi: { requests: 0, requestTimeMs: 0 },
+          mcp: { requests: 0, requestTimeMs: 0 },
+          delegate: { requests: 0, requestTimeMs: 0 },
+          harness: { requests: 2, requestTimeMs: 45_000 },
+        },
+        daily: [],
+      } }),
+    });
+    const html = await renderPanel(panel('overview'), { m5, descriptor: DESCRIPTOR });
+    assert.ok(html.includes('Last 24 hours: direct inference 0%, harness delegation 0%'));
+    assert.ok(html.includes('No requests'));
+    assert.ok(html.includes('Last 7 days: direct inference 0%, harness delegation 100%'));
+    assert.ok(html.includes('Harness delegation</span><strong>2 requests (100%)</strong>'));
+    assert.ok(html.includes('45s request time · Delegate 0 · Harness 2'));
   });
 
   it('overview: keeps live health separate from usage-data availability', async () => {

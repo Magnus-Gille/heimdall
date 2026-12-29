@@ -630,7 +630,44 @@ async function testFetchOperationsContract() {
   assert.strictEqual(seenAuth, 'Bearer monitor-key');
   assert.strictEqual(result.summary.last24Hours.requests, 3);
   assert.deepStrictEqual(result.summary.last24HoursByTier.guest, { requests: 1, requestTimeMs: 25000 });
+  assert.strictEqual(result.summary.last24HoursBySurface, null);
+  assert.strictEqual(result.summary.last7DaysBySurface, null);
   assert.strictEqual(Object.prototype.hasOwnProperty.call(result.summary, 'unexpectedPrivateField'), false);
+
+  // Newer gateway with content-blind workload-surface splits (INFER-761 / HEIM-131)
+  const bodyWithSurface = {
+    ...body,
+    last24HoursBySurface: {
+      directApi: { requests: 1, requestTimeMs: 40000, alias: 'strip-me' },
+      mcp: { requests: 1, requestTimeMs: 25000 },
+      delegate: { requests: 1, requestTimeMs: 60000 },
+      harness: { requests: 0, requestTimeMs: 0 },
+      extraSurface: { requests: 99, requestTimeMs: 99 },
+    },
+    last7DaysBySurface: {
+      directApi: { requests: 3, requestTimeMs: 120000 },
+      mcp: { requests: 2, requestTimeMs: 80000 },
+      delegate: { requests: 1, requestTimeMs: 60000 },
+      harness: { requests: 3, requestTimeMs: 240000 },
+    },
+  };
+  const withSurface = await fetchOperations('http://m5.test/', 'monitor-key', {
+    _fetch: async () => ({ ok: true, json: async () => bodyWithSurface }),
+  });
+  assert.deepStrictEqual(withSurface.summary.last24HoursBySurface, {
+    directApi: { requests: 1, requestTimeMs: 40000 },
+    mcp: { requests: 1, requestTimeMs: 25000 },
+    delegate: { requests: 1, requestTimeMs: 60000 },
+    harness: { requests: 0, requestTimeMs: 0 },
+  });
+  assert.deepStrictEqual(withSurface.summary.last7DaysBySurface, {
+    directApi: { requests: 3, requestTimeMs: 120000 },
+    mcp: { requests: 2, requestTimeMs: 80000 },
+    delegate: { requests: 1, requestTimeMs: 60000 },
+    harness: { requests: 3, requestTimeMs: 240000 },
+  });
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(withSurface.summary.last24HoursBySurface, 'extraSurface'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(withSurface.summary.last24HoursBySurface.directApi, 'alias'), false);
   console.log('  PASS: fetchOperations validates and narrows the authenticated summary');
 }
 
@@ -652,6 +689,35 @@ async function testFetchOperationsRejectsMalformed() {
     }) }),
   });
   assert.strictEqual(mismatch.error, 'usage response malformed');
+  const baseValid = {
+    generatedAt: '2026-08-17T12:00:00.000Z', activeRequests: 0, lastUsedAt: null,
+    last24Hours: { requests: 2, requestTimeMs: 20 },
+    last24HoursByTier: {
+      owner: { requests: 2, requestTimeMs: 20 },
+      guest: { requests: 0, requestTimeMs: 0 },
+      other: { requests: 0, requestTimeMs: 0 },
+    },
+    last7Days: { requests: 2, requestTimeMs: 20 }, daily: [],
+  };
+  const badSurfaceShape = await fetchOperations('http://m5.test', 'key', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last24HoursBySurface: { directApi: { requests: 2, requestTimeMs: 20 } },
+    }) }),
+  });
+  assert.strictEqual(badSurfaceShape.error, 'usage response malformed');
+  const badSurfaceSum = await fetchOperations('http://m5.test', 'key', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last7DaysBySurface: {
+        directApi: { requests: 1, requestTimeMs: 10 },
+        mcp: { requests: 0, requestTimeMs: 0 },
+        delegate: { requests: 0, requestTimeMs: 0 },
+        harness: { requests: 0, requestTimeMs: 0 },
+      },
+    }) }),
+  });
+  assert.strictEqual(badSurfaceSum.error, 'usage response malformed');
   console.log('  PASS: fetchOperations rejects malformed gateway data');
 }
 
