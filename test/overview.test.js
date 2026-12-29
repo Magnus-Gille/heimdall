@@ -302,6 +302,20 @@ describe('overviewStatusFragment', () => {
     assert.match(html, /class="lamp l-warn master"/);
     assert.match(html, /class="lamp l-warn" href="\/fleet">.*?<b>Fleet 1\/1 online<\/b>/);
   });
+
+  it('preserves the HTTP status code in master lamp delivery-failure reasons', () => {
+    const html = overviewStatusFragment(buildOverviewStatus({
+      machines: [],
+      snapshots: [],
+      alertCount: 1,
+      alerts: [{ severity: 'critical', title: 'Boom' }],
+      overallStatus: {
+        state: 'degraded',
+        reasons: ['Alerts not delivered: ratatoskr-http-401 (1 critical)'],
+      },
+    }));
+    assert.match(html, /Alerts not delivered: ratatoskr-http-401 \(1 critical\)/);
+  });
 });
 
 function ver(service, { deployed = 'abc1234', latest = 'abc1234', behind = 0, host = 'control-node' } = {}) {

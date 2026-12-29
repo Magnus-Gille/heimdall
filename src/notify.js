@@ -10,7 +10,7 @@
  *   HEIMDALL_NOTIFY_CHAT_ID   — Telegram chat_id (integer). Required to send.
  *                               Unset → skip silently (fail-safe, no crash).
  *   RATATOSKR_URL             — ratatoskr endpoint (default: loopback)
- *   RATATOSKR_SEND_API_KEY    — optional Bearer token for forward-compat with ratatoskr auth
+ *   RATATOSKR_SEND_API_KEY    — required Bearer token matching ratatoskr's RATATOSKR_SEND_API_KEY (including on loopback)
  */
 
 const { extractResultOutput } = require('./task-utils');

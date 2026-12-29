@@ -869,7 +869,7 @@ function getAlertDeliveryTrouble(db) {
       AND severity = 'critical'
       AND notification_attempts >= 2
       AND notification_last_error IS NOT NULL
-      AND NOT (notification_sent_at IS NOT NULL AND acknowledged = 1)
+      AND NOT (notification_sent_at IS NOT NULL AND COALESCE(acknowledged, 0) = 1)
     GROUP BY notification_last_error
     ORDER BY n DESC
   `).all();

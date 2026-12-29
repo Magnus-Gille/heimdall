@@ -120,4 +120,17 @@ describe('alert channel failure is visible without the channel (HEIM-118)', () =
     acknowledgeAlert(db, id);
     assert.equal(getAlertDeliveryTrouble(db), null);
   });
+
+  it('treats acknowledged = NULL as unacknowledged when a reminder fails repeatedly', () => {
+    const db = tmpDb();
+    const id = createAlert(db, 'h', 'engine', 'critical', 'Four', 'd');
+    markCriticalAlertNotificationSent(db, id, '2026-01-01T00:00:00Z');
+    db.prepare('UPDATE alerts SET acknowledged = NULL WHERE id = ?').run(id);
+    markCriticalAlertNotificationFailed(db, id, 'ratatoskr-http-401', '2999-01-01T00:00:00Z');
+    markCriticalAlertNotificationFailed(db, id, 'ratatoskr-http-401', '2999-01-01T00:00:00Z');
+    const trouble = getAlertDeliveryTrouble(db);
+    assert.ok(trouble);
+    assert.equal(trouble.count, 1);
+    assert.equal(trouble.lastError, 'ratatoskr-http-401');
+  });
 });
