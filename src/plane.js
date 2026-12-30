@@ -237,8 +237,22 @@ function weekStart(ms) {
 /** Pure: raw per-project data -> aggregate snapshot used by the page and JSON API. */
 function buildSnapshot(raw, now = Date.now()) {
   const thisWeek = weekStart(now);
-  const weekly = Array.from({ length: WEEKS }, (_, i) => ({ weekStart: thisWeek - (WEEKS - 1 - i) * 7 * DAY, closed: 0 }));
-  const totals = { total: 0, open: 0, closed7d: 0, closed30d: 0, inCycle: 0 };
+  const weekly = Array.from({ length: WEEKS }, (_, i) => ({
+    weekStart: thisWeek - (WEEKS - 1 - i) * 7 * DAY,
+    opened: 0,
+    closed: 0,
+  }));
+  const totalGroups = { backlog: 0, unstarted: 0, started: 0, completed: 0, cancelled: 0, other: 0 };
+  const totals = {
+    total: 0,
+    open: 0,
+    closed7d: 0,
+    closed30d: 0,
+    opened7d: 0,
+    opened30d: 0,
+    inCycle: 0,
+    groups: totalGroups,
+  };
   const projects = [];
   const cycles = [];
   const modules = [];
@@ -258,8 +272,16 @@ function buildSnapshot(raw, now = Date.now()) {
       let g = groupOf.get(typeof issue.state === 'object' ? issue.state?.id : issue.state);
       if (!GROUPS.includes(g)) g = 'other';
       groups[g]++;
+      totalGroups[g]++;
       totals.total++;
       if (g !== 'completed' && g !== 'cancelled') totals.open++;
+      const created = ts(issue.created_at);
+      if (created !== null) {
+        if (now - created <= 7 * DAY) totals.opened7d++;
+        if (now - created <= 30 * DAY) totals.opened30d++;
+        const oBucket = weekly.find((w) => created >= w.weekStart && created < w.weekStart + 7 * DAY);
+        if (oBucket) oBucket.opened++;
+      }
       if (g === 'completed') {
         const done = ts(issue.completed_at);
         if (done !== null) {

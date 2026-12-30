@@ -52,9 +52,57 @@ describe('buildSnapshot', () => {
     assert.equal(snap.totals.open, 4);
     assert.equal(snap.totals.closed7d, 1);
     assert.equal(snap.totals.closed30d, 2);
+    assert.equal(snap.totals.opened7d, 0);
+    assert.equal(snap.totals.opened30d, 0);
+    assert.deepEqual(snap.totals.groups, { backlog: 1, unstarted: 1, started: 1, completed: 3, cancelled: 1, other: 1 });
     assert.equal(snap.weekly.length, 12);
     assert.equal(snap.weekly.reduce((a, w) => a + w.closed, 0), 2); // 200 days ago falls outside
+    assert.equal(snap.weekly.reduce((a, w) => a + w.opened, 0), 0);
     assert.equal(snap.weekly.at(-1).weekStart, weekStart(NOW));
+  });
+
+  it('aggregates totals.groups, opened7d, opened30d, and weekly opened across projects', () => {
+    const multi = buildSnapshot([
+      rawProject({
+        identifier: 'A',
+        issues: [
+          { state: 's-b', created_at: iso(1) },
+          { state: 's-t', created_at: iso(5) },
+          { state: 's-s', created_at: iso(14) },
+          { state: 's-d', created_at: iso(10), completed_at: iso(2) },
+          { state: 's-c', created_at: iso(40) },
+          { state: 's-x', created_at: iso(200) },
+          { state: 's-b', created_at: 'not-a-date' },
+          { state: 's-b', created_at: iso(1), archived_at: iso(0) },
+        ],
+      }),
+      rawProject({
+        identifier: 'B',
+        issues: [
+          { state: 's-s', created_at: iso(3) },
+          { state: 's-d', created_at: iso(25), completed_at: iso(4) },
+        ],
+      }),
+    ], NOW);
+
+    assert.deepEqual(multi.totals.groups, {
+      backlog: 2,
+      unstarted: 1,
+      started: 2,
+      completed: 2,
+      cancelled: 1,
+      other: 1,
+    });
+    assert.equal(multi.totals.total, 9);
+    assert.equal(multi.totals.open, 6);
+    assert.equal(multi.totals.opened7d, 3);  // A: 1d, 5d; B: 3d (archived skipped)
+    assert.equal(multi.totals.opened30d, 6); // + A: 10d, 14d; B: 25d
+    assert.equal(multi.totals.closed7d, 2);
+    assert.equal(multi.totals.closed30d, 2);
+    assert.equal(multi.weekly.reduce((a, w) => a + w.opened, 0), 7); // + A: 40d; 200d outside 12w
+    assert.equal(multi.weekly.reduce((a, w) => a + w.closed, 0), 2);
+    assert.equal(multi.weekly.at(-1).opened, 1); // 1d ago (Tue, current week starting 2026-11-16)
+    assert.equal(multi.weekly.at(-2).opened, 2); // 3d ago (Sun) and 5d ago (Fri, week starting 2026-11-09)
   });
 
   it('only includes current dated cycles, using cycle counts', () => {
