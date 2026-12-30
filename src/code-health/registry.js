@@ -9,7 +9,7 @@ const ROOT = __dirname;
 const CONTRACT_ROOT = path.join(ROOT, 'contract');
 const REGISTRY_ROOT = path.join(ROOT, 'registries');
 const CONTRACT_PROVENANCE_SHA256 = '0175eda1b69f9392978d7263fc0c4b5dc3d2482baf0c5fab4edbee060dfa931a';
-const REGISTRY_PROVENANCE_SHA256 = 'bfc220841c1599a2819750c6c2ecf2cd42a5af85d2b85f20f52cd866f705e405';
+const REGISTRY_PROVENANCE_SHA256 = '63443c1f206e873f2ca5126a0c3f78a0e077f4d3324a8818e20a23eb22fdbf9a';
 const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'gille-inference', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'sagascript', workflowPath: '.github/workflows/code-health.yml' }),
@@ -19,6 +19,9 @@ const REPOSITORIES = Object.freeze([
   Object.freeze({ owner: 'Magnus-Gille', name: 'heimdall', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'grimnir', workflowPath: '.github/workflows/code-health.yml' }),
   Object.freeze({ owner: 'Magnus-Gille', name: 'brokkr', workflowPath: '.github/workflows/code-health.yml' }),
+  Object.freeze({ owner: 'Magnus-Gille', name: 'hugin', workflowPath: '.github/workflows/code-health.yml' }),
+  Object.freeze({ owner: 'Magnus-Gille', name: 'skuld', workflowPath: '.github/workflows/code-health.yml' }),
+  Object.freeze({ owner: 'Magnus-Gille', name: 'ratatoskr', workflowPath: '.github/workflows/code-health.yml' }),
 ]);
 
 function sourceBranch(source) {
@@ -136,6 +139,9 @@ function loadExpectedSlots() {
   const heimdallSlots = loadFlatSlots(REPOSITORIES[4]);
   const grimnirSlots = loadFlatSlots(REPOSITORIES[5]);
   const brokkrSlots = loadFlatSlots(REPOSITORIES[6]);
+  const huginSlots = loadFlatSlots(REPOSITORIES[7]);
+  const skuldSlots = loadFlatSlots(REPOSITORIES[8]);
+  const ratatoskrSlots = loadFlatSlots(REPOSITORIES[9]);
 
   const saga = readJson(path.join(REGISTRY_ROOT, 'sagascript/code-health-producer-v1.json'));
   const sagaSlots = normalizeScopedSlots(saga, REPOSITORIES[1]);
@@ -148,6 +154,9 @@ function loadExpectedSlots() {
     ['heimdall', { source: REPOSITORIES[4], slots: heimdallSlots }],
     ['grimnir', { source: REPOSITORIES[5], slots: grimnirSlots }],
     ['brokkr', { source: REPOSITORIES[6], slots: brokkrSlots }],
+    ['hugin', { source: REPOSITORIES[7], slots: huginSlots }],
+    ['skuld', { source: REPOSITORIES[8], slots: skuldSlots }],
+    ['ratatoskr', { source: REPOSITORIES[9], slots: ratatoskrSlots }],
   ]);
   for (const value of byRepository.values()) {
     value.slots = value.slots.map((slot) => Object.freeze({ ...slot, feature_refs: Object.freeze([...(slot.feature_refs ?? [])]) }));

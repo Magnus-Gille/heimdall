@@ -55,6 +55,30 @@
       "local_path": "registries/brokkr/slots.json",
       "source_git_blob": "f2b391eb2fcfa550ae0768258fc8197c0e5e03fa",
       "sha256": "f114f7b6521eefe568118a20e6522f967b8d68c0564a5e456da74d73399f2998"
+    },
+    {
+      "repository": "Magnus-Gille/hugin",
+      "revision": "18c9aadac77656aeedb99f394b6aa33d9a308668",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/hugin/slots.json",
+      "source_git_blob": "b5ce80bf287984ac37e853e4ad16d3520595a335",
+      "sha256": "4719408a6e74642c51f85869953885195bc60b4a1544fd0a22de013f84ded09d"
+    },
+    {
+      "repository": "Magnus-Gille/skuld",
+      "revision": "81a1ae772622495401329e796501d2507c2043cd",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/skuld/slots.json",
+      "source_git_blob": "9fa006d815691b2077af325a740af95e5cb4601d",
+      "sha256": "ec64c56bf9ce732fef39923d230bb32b4d24c89d9ccdc8798c4a6adcccf50611"
+    },
+    {
+      "repository": "Magnus-Gille/ratatoskr",
+      "revision": "25b8c6e4bc5a1574f22779af001642ee6595c477",
+      "source_path": "scripts/code-health/slots.json",
+      "local_path": "registries/ratatoskr/slots.json",
+      "source_git_blob": "2511f0fcb5da23e384f5adf6104fb1fa829e9550",
+      "sha256": "565b6ca78f5224b2ac6489e265830160f765b923eb81be6c4ed4b1c9c7efb5c6"
     }
   ]
 }
