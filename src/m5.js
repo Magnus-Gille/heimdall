@@ -48,6 +48,143 @@ function nonNegativeNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+function nonNegativeSafeInt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function positiveFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function normalizePct(value, isExplicitPct = false) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  if (isExplicitPct) return value <= 100 ? value : null;
+  if (value <= 1) return value * 100;
+  return value <= 100 ? value : null;
+}
+
+function nullableNonNegativeNumber(value) {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  const n = nonNegativeNumber(value);
+  return n === null ? { ok: false, value: null } : { ok: true, value: n };
+}
+
+const GUEST_BREAKDOWN_MAX_ROWS = 50;
+const GUEST_MODEL_MAX_LEN = 120;
+const GUEST_OUTCOME_MAX_LEN = 64;
+const GUEST_ERROR_CLASS_MAX_LEN = 80;
+
+/**
+ * Validate and strip INFER-771 content-blind guest breakdown.
+ * Only whitelisted aggregate fields survive — unexpected keys are dropped.
+ */
+function parseGuestBreakdown(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (!isPlainObject(raw)) return { ok: false, value: null };
+  if (
+    !Array.isArray(raw.byModel) || raw.byModel.length > GUEST_BREAKDOWN_MAX_ROWS
+    || !Array.isArray(raw.byOutcome) || raw.byOutcome.length > GUEST_BREAKDOWN_MAX_ROWS
+  ) return { ok: false, value: null };
+
+  const byModel = [];
+  for (const row of raw.byModel) {
+    if (!isPlainObject(row)) return { ok: false, value: null };
+    if (typeof row.model !== 'string' || !row.model || row.model.length > GUEST_MODEL_MAX_LEN) {
+      return { ok: false, value: null };
+    }
+    const requests = nonNegativeSafeInt(row.requests);
+    const promptTokens = nonNegativeSafeInt(row.promptTokens);
+    const completionTokens = nonNegativeSafeInt(row.completionTokens);
+    const totalTokens = nonNegativeSafeInt(row.totalTokens);
+    const medianTotalMs = nullableNonNegativeNumber(row.medianTotalMs);
+    const p95TotalMs = nullableNonNegativeNumber(row.p95TotalMs);
+    const medianQueueWaitMs = nullableNonNegativeNumber(row.medianQueueWaitMs);
+    const p95QueueWaitMs = nullableNonNegativeNumber(row.p95QueueWaitMs);
+    if (
+      requests === null || promptTokens === null || completionTokens === null || totalTokens === null
+      || !medianTotalMs.ok || !p95TotalMs.ok || !medianQueueWaitMs.ok || !p95QueueWaitMs.ok
+    ) return { ok: false, value: null };
+    byModel.push({
+      model: row.model,
+      requests,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      medianTotalMs: medianTotalMs.value,
+      p95TotalMs: p95TotalMs.value,
+      medianQueueWaitMs: medianQueueWaitMs.value,
+      p95QueueWaitMs: p95QueueWaitMs.value,
+    });
+  }
+
+  const byOutcome = [];
+  for (const row of raw.byOutcome) {
+    if (!isPlainObject(row)) return { ok: false, value: null };
+    if (typeof row.outcome !== 'string' || !row.outcome || row.outcome.length > GUEST_OUTCOME_MAX_LEN) {
+      return { ok: false, value: null };
+    }
+    let errorClass = null;
+    if (row.errorClass !== undefined && row.errorClass !== null) {
+      if (typeof row.errorClass !== 'string' || row.errorClass.length > GUEST_ERROR_CLASS_MAX_LEN) {
+        return { ok: false, value: null };
+      }
+      errorClass = row.errorClass;
+    }
+    const requests = nonNegativeSafeInt(row.requests);
+    if (requests === null) return { ok: false, value: null };
+    byOutcome.push({ outcome: row.outcome, errorClass, requests });
+  }
+
+  return { ok: true, value: { byModel, byOutcome } };
+}
+
+function firstFromSources(sources, keys, parser) {
+  for (const src of sources) {
+    if (!isPlainObject(src)) continue;
+    for (const key of keys) {
+      if (src[key] === undefined || src[key] === null) continue;
+      const parsed = parser(src[key], key);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract optional additive INFER-772 trailing-24h performance metrics from either
+ * flat body fields or nested `last24HoursPerformance` / `performance24h`.
+ */
+function parsePerformance24h(body) {
+  if (!isPlainObject(body)) return null;
+  const sources = [body.last24HoursPerformance, body.performance24h, body];
+  const pct = (v, key) => normalizePct(v, /Pct$|Percent$/.test(key));
+  const prefixCacheHitRatePct = firstFromSources(
+    sources,
+    ['prefixCacheHitRatePct', 'prefixCacheHitRate'],
+    pct,
+  );
+  const decodeTokPerSec = firstFromSources(
+    sources,
+    ['decodeTokPerSec', 'decodeTokensPerSec', 'medianDecodeTokPerSec', 'meanDecodeTokPerSec'],
+    (v) => positiveFiniteNumber(v),
+  );
+  const okRatePct = firstFromSources(
+    sources,
+    ['okRatePct', 'successRatePct', 'okRate', 'successRate'],
+    pct,
+  );
+  const okCount = firstFromSources(sources, ['okCount'], (v) => nonNegativeSafeInt(v));
+  const errorCount = firstFromSources(sources, ['errorCount'], (v) => nonNegativeSafeInt(v));
+  if (
+    prefixCacheHitRatePct === null
+    && decodeTokPerSec === null
+    && okRatePct === null
+    && okCount === null
+    && errorCount === null
+  ) return null;
+  return { prefixCacheHitRatePct, decodeTokPerSec, okRatePct, okCount, errorCount };
+}
+
 function parseUsageWindow(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const requests = nonNegativeNumber(raw.requests);
@@ -138,9 +275,11 @@ async function fetchOperations(
 
     const surface24 = parseSurfaceSplit(body.last24HoursBySurface, last24);
     const surface7 = parseSurfaceSplit(body.last7DaysBySurface, last7);
-    if (!surface24.ok || !surface7.ok) {
+    const guestBreakdown = parseGuestBreakdown(body.last7DaysGuestBreakdown);
+    if (!surface24.ok || !surface7.ok || !guestBreakdown.ok) {
       return { error: 'usage response malformed' };
     }
+    const last24HoursPerformance = parsePerformance24h(body);
 
     const normalizedDays = [];
     for (const day of daily) {
@@ -163,8 +302,10 @@ async function fetchOperations(
           other: { requests: byTier.other.requests, requestTimeMs: byTier.other.requestTimeMs },
         },
         last24HoursBySurface: surface24.value,
+        last24HoursPerformance,
         last7Days: { requests: last7.requests, requestTimeMs: last7.requestTimeMs },
         last7DaysBySurface: surface7.value,
+        last7DaysGuestBreakdown: guestBreakdown.value,
         daily: normalizedDays,
       },
     };
@@ -219,10 +360,19 @@ async function fetchQueue(
       || !body.planned.every((p) => QUEUE_SWITCHES.includes(p.action) && time(p.at))
       || !body.unknown.every((u) => QUEUE_UNKNOWN.includes(u))
     ) return { error: 'queue response malformed' };
+    let modelCalls = null;
+    if (body.modelCalls !== undefined && body.modelCalls !== null) {
+      if (!isPlainObject(body.modelCalls)) return { error: 'queue response malformed' };
+      const running = nonNegativeSafeInt(body.modelCalls.running);
+      const waiting = nonNegativeSafeInt(body.modelCalls.waiting);
+      if (running === null || waiting === null) return { error: 'queue response malformed' };
+      modelCalls = { running, waiting };
+    }
     return {
       queue: {
         generatedAt: body.generatedAt,
         total: body.total,
+        modelCalls,
         items: body.items.map((i) => {
           const p = i.progress;
           const counted = p && nonNegativeNumber(p.done) !== null && nonNegativeNumber(p.total) !== null;
@@ -344,7 +494,21 @@ async function fetchResidency(
       }
     }
 
-    return { residency: { models, gpuAttribution, oom } };
+    let hostMemory = null;
+    if (body.hostMemory !== undefined && body.hostMemory !== null) {
+      if (!isPlainObject(body.hostMemory)) return { error: 'residency response malformed' };
+      const h = body.hostMemory;
+      hostMemory = {
+        status: boundedText(h.status),
+        memTotalBytes: nonNegativeNumber(h.memTotalBytes),
+        memAvailableBytes: nonNegativeNumber(h.memAvailableBytes),
+        cmaFreeBytes: nonNegativeNumber(h.cmaFreeBytes),
+        gttUsedBytes: nonNegativeNumber(h.gttUsedBytes),
+        gttTotalBytes: nonNegativeNumber(h.gttTotalBytes),
+      };
+    }
+
+    return { residency: { models, hostMemory, gpuAttribution, oom } };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   } finally {
