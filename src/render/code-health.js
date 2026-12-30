@@ -29,6 +29,9 @@ const REPO_LABELS = Object.freeze({
   heimdall: 'Heimdall',
   grimnir: 'Grimnir',
   brokkr: 'Brokkr',
+  hugin: 'Hugin',
+  skuld: 'Skuld',
+  ratatoskr: 'Ratatoskr',
 });
 const REPO_KEYS = Object.freeze({
   sagascript: 'SAGA',
@@ -38,6 +41,9 @@ const REPO_KEYS = Object.freeze({
   heimdall: 'HEIM',
   grimnir: 'GRIM',
   brokkr: 'BROKKR',
+  hugin: 'HUGIN',
+  skuld: 'SKULD',
+  ratatoskr: 'RATA',
 });
 const STATUS_LABELS = Object.freeze({
   measured: 'Measured',
