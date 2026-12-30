@@ -174,4 +174,49 @@ describe('ticketsPage top charts & layout', () => {
     assert.match(html, /&lt;script&gt;cycle&lt;\/script&gt;/);
     assert.match(html, /&lt;script&gt;err&lt;\/script&gt;/);
   });
+
+  it('renders Nostromo CRT instrument bezel, oscilloscope graticule, LED masks, and console prompts', () => {
+    const html = ticketsPage('test-v2', { configured: true, snapshot: makeSnapshot() });
+
+    // Self-hosted console font stylesheet (Michroma + IBM Plex Mono)
+    assert.match(html, /href="\/css\/fonts\.css\?v=test-v2"/);
+
+    // 60 graduated bezel ticks (4 cardinal, 8 major, 48 minor)
+    const cardinalTicks = (html.match(/class="tk-tick is-cardinal"/g) || []).length;
+    const majorTicks = (html.match(/class="tk-tick is-major"/g) || []).length;
+    const minorTicks = (html.match(/class="tk-tick is-minor"/g) || []).length;
+    assert.equal(cardinalTicks, 4);
+    assert.equal(majorTicks, 8);
+    assert.equal(minorTicks, 48);
+
+    // CRT glass, reticle, scanline overlay, segmented LED arc mask, dotted telemetry leader
+    assert.match(html, /id="tk-crt-glass"/);
+    assert.match(html, /id="tk-donut-scan"/);
+    assert.match(html, /id="tk-donut-segmask"/);
+    assert.match(html, /class="tk-donut-reticle"/);
+    assert.match(html, /class="tk-leader"/);
+
+    // CRT oscilloscope screen, vertical + horizontal graticule, LED bar mask, peak caps
+    assert.match(html, /class="tk-scope-frame"/);
+    assert.match(html, /SYS\.FLOW \/\/ 12W ISO/);
+    assert.match(html, /id="tk-led-mask-pat"/);
+    assert.match(html, /id="tk-led-mask"/);
+    assert.match(html, /class="tk-gridline-v"/);
+    assert.match(html, /class="tk-cal-tick"/);
+    assert.match(html, /class="tk-wcap-opened"/);
+    assert.match(html, /class="tk-wcap-closed"/);
+
+    // Terminal command prompts and KPI phosphor states
+    assert.match(html, /heimdall&gt;<\/span> tickets --overview/);
+    assert.match(html, /heimdall&gt;<\/span> tickets --breakdown/);
+    assert.match(html, /heimdall&gt;<\/span> tickets --velocity 12w/);
+    assert.match(html, /heimdall&gt;<\/span> tickets --cycles --active/);
+    assert.match(html, /heimdall&gt;<\/span> tickets --modules --open/);
+    assert.match(html, /heimdall&gt;<\/span> tickets --projects --all/);
+    assert.match(html, /class="kpi-val is-warn">25</);
+    assert.match(html, /class="kpi-val is-ok">14</);
+
+    // Zero inline scripts (CSP-safe)
+    assert.doesNotMatch(html, /<script(?![^>]*src=)/i);
+  });
 });

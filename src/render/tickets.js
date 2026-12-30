@@ -63,6 +63,34 @@ function netBadge(totals) {
   return `<span class="tk-net-badge is-warn" title="${esc(title)}"><span aria-hidden="true">▲</span> +${net} net (7d)</span>`;
 }
 
+function cmdLine(command) {
+  return `<p class="tk-cmd-line" aria-hidden="true"><span class="tk-cmd-prompt">heimdall&gt;</span> ${esc(command)}</p>`;
+}
+
+function instTag(text) {
+  return `<span class="tk-inst-tag" aria-hidden="true">${esc(text)}</span>`;
+}
+
+function buildDonutTicks() {
+  const cx = 90;
+  const cy = 90;
+  const rOuter = 85.4;
+  const lines = [];
+  for (let i = 0; i < 60; i += 1) {
+    const rad = ((i * 6 - 90) * Math.PI) / 180;
+    const isCardinal = i % 15 === 0;
+    const isMajor = i % 5 === 0;
+    const rInner = isCardinal ? 78.2 : (isMajor ? 80.2 : 82.2);
+    const cls = isCardinal ? 'tk-tick is-cardinal' : (isMajor ? 'tk-tick is-major' : 'tk-tick is-minor');
+    const x1 = (cx + rInner * Math.cos(rad)).toFixed(2);
+    const y1 = (cy + rInner * Math.sin(rad)).toFixed(2);
+    const x2 = (cx + rOuter * Math.cos(rad)).toFixed(2);
+    const y2 = (cy + rOuter * Math.sin(rad)).toFixed(2);
+    lines.push(`<line class="${cls}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`);
+  }
+  return lines.join('');
+}
+
 function statusDonutCard(snapshot) {
   const groups = resolveGroups(snapshot);
   const total = Number(snapshot?.totals?.total) || Object.values(groups).reduce((a, b) => a + b, 0);
@@ -71,18 +99,25 @@ function statusDonutCard(snapshot) {
     : Math.max(0, total - groups.completed - groups.cancelled);
   const donePct = total ? Math.round((groups.completed / total) * 100) : 0;
 
-  const r = 68;
+  const r = 65;
   const C = 2 * Math.PI * r;
+  const segStep = C / 60;
+  const segDash = `${(segStep * 0.74).toFixed(2)} ${(segStep * 0.26).toFixed(2)}`;
   let offset = 0;
-  const arcs = total > 0
-    ? SEGMENTS.filter(([k]) => groups[k] > 0).map(([k, label, cls]) => {
+  const glowArcs = [];
+  const arcs = [];
+  if (total > 0) {
+    for (const [k, label, cls] of SEGMENTS) {
       const n = groups[k];
+      if (!n) continue;
       const len = (n / total) * C;
-      const svg = `<circle class="tk-donut-seg ${cls}" cx="90" cy="90" r="${r}" stroke-dasharray="${len.toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"><title>${esc(label)}: ${n} (${esc(fmtShare(n, total))})</title></circle>`;
+      const dash = `${len.toFixed(2)} ${C.toFixed(2)}`;
+      const dashOffset = (-offset).toFixed(2);
+      glowArcs.push(`<circle class="tk-donut-glow-seg ${cls}" cx="90" cy="90" r="${r}" stroke-dasharray="${dash}" stroke-dashoffset="${dashOffset}" aria-hidden="true"/>`);
+      arcs.push(`<circle class="tk-donut-seg ${cls}" cx="90" cy="90" r="${r}" stroke-dasharray="${dash}" stroke-dashoffset="${dashOffset}"><title>${esc(label)}: ${n} (${esc(fmtShare(n, total))})</title></circle>`);
       offset += len;
-      return svg;
-    }).join('')
-    : '';
+    }
+  }
 
   const rows = SEGMENTS
     .filter(([k]) => k !== 'other' || groups[k] > 0)
@@ -90,22 +125,56 @@ function statusDonutCard(snapshot) {
       const n = groups[k];
       const rowCls = n === 0 ? ' class="is-zero"' : '';
       return `<tr${rowCls}>
-        <th scope="row"><i class="tk-swatch ${cls}" aria-hidden="true"></i>${esc(label)}</th>
+        <th scope="row"><i class="tk-swatch ${cls}" aria-hidden="true"></i><span class="tk-leg-label">${esc(label)}</span></th>
+        <td class="tk-leader" aria-hidden="true"></td>
         <td class="tk-num tk-count">${n}</td>
         <td class="tk-num tk-share">${esc(fmtShare(n, total))}</td>
       </tr>`;
     }).join('');
 
-  return `<div class="tk-donut-wrap">
-    <svg class="tk-donut" viewBox="0 0 180 180" role="img" aria-label="Status breakdown: ${donePct}% done, ${open} open of ${total} total tickets">
-      <circle class="tk-donut-bezel" cx="90" cy="90" r="82"/>
-      <circle class="tk-donut-track" cx="90" cy="90" r="${r}"/>
-      <g transform="rotate(-90 90 90)">${arcs}</g>
-      <circle class="tk-donut-inner" cx="90" cy="90" r="54"/>
-      <text class="tk-donut-pct" x="90" y="84" text-anchor="middle">${donePct}%</text>
-      <text class="tk-donut-sub" x="90" y="102" text-anchor="middle">${open} open</text>
-      <text class="tk-donut-sub tk-donut-total" x="90" y="115" text-anchor="middle">${total} total</text>
-    </svg>
+  return `${cmdLine('tickets --breakdown')}
+  <div class="tk-donut-wrap">
+    <div class="tk-donut-scope">
+      <svg class="tk-donut" viewBox="0 0 180 180" role="img" aria-label="Status breakdown: ${donePct}% done, ${open} open of ${total} total tickets">
+        <defs>
+          <radialGradient id="tk-crt-glass" cx="50%" cy="44%" r="58%">
+            <stop offset="0%" class="tk-crt-stop-core"/>
+            <stop offset="68%" class="tk-crt-stop-mid"/>
+            <stop offset="100%" class="tk-crt-stop-edge"/>
+          </radialGradient>
+          <pattern id="tk-donut-scan" width="4" height="3" patternUnits="userSpaceOnUse">
+            <rect width="4" height="1" class="tk-scan-line"/>
+          </pattern>
+          <mask id="tk-donut-segmask">
+            <circle cx="90" cy="90" r="${r}" fill="none" stroke="#fff" stroke-width="18" stroke-dasharray="${segDash}" stroke-linecap="butt"/>
+          </mask>
+        </defs>
+        <circle class="tk-donut-bezel" cx="90" cy="90" r="87"/>
+        <circle class="tk-donut-glass" cx="90" cy="90" r="78.5" fill="url(#tk-crt-glass)"/>
+        <g class="tk-donut-ticks" aria-hidden="true">${buildDonutTicks()}</g>
+        <circle class="tk-donut-track-bg" cx="90" cy="90" r="${r}"/>
+        <circle class="tk-donut-track" cx="90" cy="90" r="${r}" mask="url(#tk-donut-segmask)"/>
+        <g class="tk-donut-glow" transform="rotate(-90 90 90)" aria-hidden="true">${glowArcs.join('')}</g>
+        <g class="tk-donut-arcs" transform="rotate(-90 90 90)" mask="url(#tk-donut-segmask)">${arcs.join('')}</g>
+        <circle class="tk-donut-inner" cx="90" cy="90" r="53.5"/>
+        <g class="tk-donut-reticle" aria-hidden="true">
+          <circle class="tk-ret-ring" cx="90" cy="90" r="46.5"/>
+          <circle class="tk-ret-ring is-fine" cx="90" cy="90" r="37"/>
+          <line class="tk-ret-axis" x1="36.5" y1="90" x2="143.5" y2="90"/>
+          <line class="tk-ret-axis" x1="90" y1="36.5" x2="90" y2="143.5"/>
+          <line class="tk-ret-tick" x1="90" y1="36.5" x2="90" y2="44.5"/>
+          <line class="tk-ret-tick" x1="90" y1="135.5" x2="90" y2="143.5"/>
+          <line class="tk-ret-tick" x1="36.5" y1="90" x2="44.5" y2="90"/>
+          <line class="tk-ret-tick" x1="135.5" y1="90" x2="143.5" y2="90"/>
+        </g>
+        <circle class="tk-donut-scan" cx="90" cy="90" r="78.5" fill="url(#tk-donut-scan)" aria-hidden="true"/>
+        <text class="tk-donut-kicker" x="90" y="57" text-anchor="middle" aria-hidden="true">DONE</text>
+        <text class="tk-donut-pct" x="90" y="83" text-anchor="middle">${donePct}%</text>
+        <line class="tk-donut-rule" x1="60" y1="90.5" x2="120" y2="90.5" aria-hidden="true"/>
+        <text class="tk-donut-sub" x="90" y="103.5" text-anchor="middle">${open} open</text>
+        <text class="tk-donut-sub tk-donut-total" x="90" y="115.5" text-anchor="middle">${total} total</text>
+      </svg>
+    </div>
     <table class="tk-donut-legend" aria-label="Ticket counts by status">
       <tbody>${rows}</tbody>
     </table>
@@ -134,7 +203,7 @@ function projectsCard(projects) {
       <td class="tk-num">${p.open} open</td>
       <td class="tk-num">${p.pct}% done</td>
     </tr>`).join('');
-  return `${legend()}<table class="tk-table"><tbody>${rows}</tbody></table>`;
+  return `${cmdLine('tickets --projects --all')}${legend()}<table class="tk-table"><tbody>${rows}</tbody></table>`;
 }
 
 function progressRow(label, sub, pct, markerPct) {
@@ -147,28 +216,29 @@ function progressRow(label, sub, pct, markerPct) {
 }
 
 function cyclesCard(cycles) {
-  if (!cycles.length) return emptyState('No cycle is running right now.');
-  return `<p class="tk-sub">Fill = share done · tick = share of the cycle's time elapsed (fill left of the tick means behind schedule).</p>${cycles.map((c) =>
+  if (!cycles.length) return `${cmdLine('tickets --cycles --active')}${emptyState('No cycle is running right now.')}`;
+  return `${cmdLine('tickets --cycles --active')}<p class="tk-sub">Fill = share done · tick = share of the cycle's time elapsed (fill left of the tick means behind schedule).</p>${cycles.map((c) =>
     progressRow(`${c.project} · ${c.name}`,
       `${c.completed}/${c.total} done${c.cancelled ? `, ${c.cancelled} cancelled` : ''} · ${c.daysLeft}d left (${fmtDate(c.start)} → ${fmtDate(c.end)})`,
       c.pct, c.elapsedPct)).join('')}`;
 }
 
 function modulesCard(modules) {
-  if (!modules.length) return emptyState('No open modules.');
-  return modules.map((m) => progressRow(`${m.project} · ${m.name}`,
+  if (!modules.length) return `${cmdLine('tickets --modules --open')}${emptyState('No open modules.')}`;
+  return `${cmdLine('tickets --modules --open')}${modules.map((m) => progressRow(`${m.project} · ${m.name}`,
     `${m.status}${m.target != null ? ` · target ${fmtDate(m.target)}` : ''}${m.total == null ? ' · no counts' : ` · ${m.completed ?? 0}/${m.total}`}`,
-    m.pct ?? 0)).join('');
+    m.pct ?? 0)).join('')}`;
 }
 
 function weeklyChart(weekly = [], totals = {}) {
   if (!Array.isArray(weekly) || !weekly.length) {
-    return emptyState('No weekly throughput data available.');
+    return `${cmdLine('tickets --velocity')}${emptyState('No weekly throughput data available.')}`;
   }
-  const W = 600, H = 200, padL = 34, padR = 10, padT = 16, padB = 26;
+  const W = 600, H = 200, padL = 34, padR = 10, padT = 15, padB = 25;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const baseY = padT + plotH;
+  const baseY = padT + plotH; // 175 — exact multiple of 5px LED segment pitch
+  const rightX = W - padR;
 
   const series = weekly.map((w) => ({
     weekStart: w.weekStart,
@@ -180,22 +250,41 @@ function weeklyChart(weekly = [], totals = {}) {
   const yMax = Math.max(1, rawMax);
   const slotW = plotW / series.length;
   const groupPad = 6;
-  const barGap = 2;
+  const barGap = 2.5;
   const barW = Math.max(4, (slotW - groupPad * 2 - barGap) / 2);
   const barH = (v) => (v > 0 ? Math.max(2, (plotH * v) / yMax) : 0);
   const labelOffset = (series.length - 1) % 2;
 
+  const vGrid = [];
+  for (let i = 0; i <= series.length; i += 1) {
+    const vx = (padL + i * slotW).toFixed(1);
+    vGrid.push(`<line class="tk-gridline-v" x1="${vx}" y1="${padT}" x2="${vx}" y2="${baseY}"/>`);
+  }
+
   const gridLines = [
-    `<line class="tk-gridline" x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}"/>`,
+    `<rect class="tk-plot-bg" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="url(#tk-scope-bg)"/>`,
+    vGrid.join(''),
+    `<line class="tk-gridline" x1="${padL}" y1="${padT}" x2="${rightX}" y2="${padT}"/>`,
     `<text class="tk-wlab" x="${padL - 6}" y="${padT + 3}" text-anchor="end">${yMax}</text>`,
-    yMax >= 2
-      ? `<line class="tk-gridline" x1="${padL}" y1="${(padT + plotH / 2).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH / 2).toFixed(1)}"/><text class="tk-wlab" x="${padL - 6}" y="${(padT + plotH / 2 + 3).toFixed(1)}" text-anchor="end">${Math.round(yMax / 2)}</text>`
+    yMax >= 4
+      ? `<line class="tk-gridline is-minor" x1="${padL}" y1="${(padT + plotH * 0.25).toFixed(1)}" x2="${rightX}" y2="${(padT + plotH * 0.25).toFixed(1)}"/>`
       : '',
-    `<line class="tk-axis" x1="${padL}" y1="${baseY}" x2="${W - padR}" y2="${baseY}"/>`,
+    yMax >= 2
+      ? `<line class="tk-gridline" x1="${padL}" y1="${(padT + plotH / 2).toFixed(1)}" x2="${rightX}" y2="${(padT + plotH / 2).toFixed(1)}"/><text class="tk-wlab" x="${padL - 6}" y="${(padT + plotH / 2 + 3).toFixed(1)}" text-anchor="end">${Math.round(yMax / 2)}</text>`
+      : '',
+    yMax >= 4
+      ? `<line class="tk-gridline is-minor" x1="${padL}" y1="${(padT + plotH * 0.75).toFixed(1)}" x2="${rightX}" y2="${(padT + plotH * 0.75).toFixed(1)}"/>`
+      : '',
+    `<line class="tk-axis" x1="${padL}" y1="${baseY}" x2="${rightX}" y2="${baseY}"/>`,
     `<text class="tk-wlab" x="${padL - 6}" y="${baseY + 3}" text-anchor="end">0</text>`,
+    // Corner calibration brackets
+    `<path class="tk-cal-tick" d="M${padL} ${padT + 6}V${padT}H${padL + 6}M${rightX - 6} ${padT}H${rightX}V${padT + 6}M${padL} ${baseY - 6}V${baseY}H${padL + 6}M${rightX - 6} ${baseY}H${rightX}V${baseY - 6}"/>`,
   ].join('');
 
-  const bars = series.map((w, i) => {
+  const openedBars = [];
+  const closedBars = [];
+  const capsAndLabels = [];
+  series.forEach((w, i) => {
     const gx = padL + i * slotW + groupPad;
     const ox = gx;
     const cx = gx + barW + barGap;
@@ -206,14 +295,21 @@ function weeklyChart(weekly = [], totals = {}) {
     const dateFull = fmtDate(w.weekStart);
     const dateShort = dateFull.slice(5);
     const centerX = gx + barW + barGap / 2;
-    return `<g class="tk-wgroup">
-      <rect class="tk-wbar-opened" x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" width="${barW.toFixed(1)}" height="${oh.toFixed(1)}" rx="1"><title>Week of ${esc(dateFull)}: ${w.opened} opened</title></rect>
-      ${w.opened ? `<text class="tk-wval is-opened" x="${(ox + barW / 2).toFixed(1)}" y="${(oy - 3).toFixed(1)}" text-anchor="middle">${w.opened}</text>` : ''}
-      <rect class="tk-wbar-closed" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${barW.toFixed(1)}" height="${ch.toFixed(1)}" rx="1"><title>Week of ${esc(dateFull)}: ${w.closed} closed</title></rect>
-      ${w.closed ? `<text class="tk-wval is-closed" x="${(cx + barW / 2).toFixed(1)}" y="${(cy - 3).toFixed(1)}" text-anchor="middle">${w.closed}</text>` : ''}
-      ${i % 2 === labelOffset ? `<text class="tk-wlab" x="${centerX.toFixed(1)}" y="${H - 7}" text-anchor="middle">${esc(dateShort)}</text>` : ''}
-    </g>`;
-  }).join('');
+
+    openedBars.push(`<rect class="tk-wbar-opened" x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" width="${barW.toFixed(1)}" height="${oh.toFixed(1)}"><title>Week of ${esc(dateFull)}: ${w.opened} opened</title></rect>`);
+    closedBars.push(`<rect class="tk-wbar-closed" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${barW.toFixed(1)}" height="${ch.toFixed(1)}"><title>Week of ${esc(dateFull)}: ${w.closed} closed</title></rect>`);
+    if (w.opened) {
+      capsAndLabels.push(`<rect class="tk-wcap-opened" x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" width="${barW.toFixed(1)}" height="1.6" aria-hidden="true"/>`);
+      capsAndLabels.push(`<text class="tk-wval is-opened" x="${(ox + barW / 2).toFixed(1)}" y="${(oy - 3).toFixed(1)}" text-anchor="middle">${w.opened}</text>`);
+    }
+    if (w.closed) {
+      capsAndLabels.push(`<rect class="tk-wcap-closed" x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${barW.toFixed(1)}" height="1.6" aria-hidden="true"/>`);
+      capsAndLabels.push(`<text class="tk-wval is-closed" x="${(cx + barW / 2).toFixed(1)}" y="${(cy - 3).toFixed(1)}" text-anchor="middle">${w.closed}</text>`);
+    }
+    if (i % 2 === labelOffset) {
+      capsAndLabels.push(`<text class="tk-wlab" x="${centerX.toFixed(1)}" y="${H - 6}" text-anchor="middle">${esc(dateShort)}</text>`);
+    }
+  });
 
   const opened7d = totals?.opened7d != null ? Number(totals.opened7d) || 0 : '—';
   const closed7d = Number(totals?.closed7d) || 0;
@@ -221,21 +317,44 @@ function weeklyChart(weekly = [], totals = {}) {
     ? 'ISO weeks (UTC, Monday start). Archived tickets are excluded; imported tickets may carry migration dates.'
     : 'No opened timestamps recorded in this 12-week window (closed bars shown). ISO weeks, UTC Monday start.';
 
-  return `<div class="tk-chart-head">
+  return `${cmdLine(`tickets --velocity ${series.length}w`)}
+    <div class="tk-chart-head">
       <div class="tk-chart-legend">
         <span><i class="tk-swatch seg-started" aria-hidden="true"></i>Opened</span>
         <span><i class="tk-swatch seg-done" aria-hidden="true"></i>Closed</span>
       </div>
       <span class="tk-velocity-summary">7d: <strong>${esc(opened7d)}</strong> opened · <strong>${esc(closed7d)}</strong> closed</span>
     </div>
-    <svg class="tk-weekly" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tickets opened and closed per week, last ${series.length} weeks">
-      ${gridLines}${bars}
-    </svg>
+    <div class="tk-scope-frame">
+      <div class="tk-scope-cal" aria-hidden="true">
+        <span>CH1: OPENED / CH2: CLOSED</span>
+        <span>SYS.FLOW // ${series.length}W ISO</span>
+      </div>
+      <svg class="tk-weekly" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tickets opened and closed per week, last ${series.length} weeks">
+        <defs>
+          <linearGradient id="tk-scope-bg" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" class="tk-scope-stop-top"/>
+            <stop offset="100%" class="tk-scope-stop-bot"/>
+          </linearGradient>
+          <pattern id="tk-led-mask-pat" width="8" height="5" patternUnits="userSpaceOnUse">
+            <rect y="1.8" width="8" height="3.2" fill="#fff"/>
+          </pattern>
+          <mask id="tk-led-mask">
+            <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="url(#tk-led-mask-pat)"/>
+          </mask>
+        </defs>
+        ${gridLines}
+        <g class="tk-wbars-opened" mask="url(#tk-led-mask)">${openedBars.join('')}</g>
+        <g class="tk-wbars-closed" mask="url(#tk-led-mask)">${closedBars.join('')}</g>
+        <g class="tk-wcaps">${capsAndLabels.join('')}</g>
+      </svg>
+    </div>
     <p class="tk-sub">${esc(caption)}</p>`;
 }
 
 function ticketsPage(gitVersion, state = {}) {
   const { configured, snapshot, errors = [], fetchedAt, stale, error } = state;
+  const weeks = Array.isArray(snapshot?.weekly) && snapshot.weekly.length ? `${snapshot.weekly.length}w` : '12w';
   let body;
   if (!configured) {
     body = emptyState('Ticket view not configured: set PLANE_BASE_URL and PLANE_API_KEY (viewer role) in the Heimdall environment.');
@@ -247,8 +366,8 @@ function ticketsPage(gitVersion, state = {}) {
     if (stale) warn.push(`Showing cached data${fetchedAt ? ` from ${formatAge(fetchedAt)}` : ''}${error ? ` — last refresh failed: ${error}` : ''}.`);
     if (errors.length) warn.push(`Could not refresh: ${errors.map((e) => e.project).join(', ')} (showing last known data where available).`);
     const topCharts = `<div class="tk-top-charts col-full">
-      ${card({ title: 'Status breakdown', body: statusDonutCard(snapshot) })}
-      ${card({ title: 'Opened vs Closed (weekly)', body: weeklyChart(snapshot.weekly, t) })}
+      ${card({ title: 'Status breakdown', headExtra: instTag('SCOPE-01 // 360°'), body: statusDonutCard(snapshot) })}
+      ${card({ title: 'Opened vs Closed (weekly)', headExtra: instTag(`OSC-02 // ${weeks.toUpperCase()} ISO`), body: weeklyChart(snapshot.weekly, t) })}
     </div>`;
     body = `${warn.map((w) => `<p class="tk-warn">▲ ${esc(w)}</p>`).join('')}
       ${grid([
@@ -256,21 +375,31 @@ function ticketsPage(gitVersion, state = {}) {
           title: 'Overview',
           fullWidth: true,
           headExtra: netBadge(t),
-          body: `<div class="kpi-row">${kpi(t.open, 'Open')}${kpi(t.inCycle, 'Open in current cycle')}${kpi(t.closed7d, 'Closed, 7 days')}${kpi(t.closed30d, 'Closed, 30 days')}${kpi(t.total, 'Total tracked')}</div>`,
+          body: `${cmdLine('tickets --overview')}<div class="kpi-row">${kpi(t.open, 'Open', 'warn')}${kpi(t.inCycle, 'Open in current cycle')}${kpi(t.closed7d, 'Closed, 7 days', 'ok')}${kpi(t.closed30d, 'Closed, 30 days', 'ok')}${kpi(t.total, 'Total tracked')}</div>`,
         },
         topCharts,
-        { title: 'Current cycles', body: cyclesCard(snapshot.cycles) },
-        { title: 'Open modules / roadmap', body: modulesCard(snapshot.modules) },
-        { title: 'Progress per project', fullWidth: true, body: projectsCard(snapshot.projects) },
+        { title: 'Current cycles', headExtra: instTag('CYC-LIVE'), body: cyclesCard(snapshot.cycles) },
+        { title: 'Open modules / roadmap', headExtra: instTag('MOD-ROAD'), body: modulesCard(snapshot.modules) },
+        { title: 'Progress per project', fullWidth: true, headExtra: instTag('MATRIX // ALL'), body: projectsCard(snapshot.projects) },
       ])}`;
   }
+  const v = esc(gitVersion || 'dev');
   const content = `<div class="tickets-page">
-    <div class="page-head"><h1 class="page-title">Tickets</h1>
-    <p class="page-sub">Progress in the Plane ticket system — read-only aggregates, refreshed every 5 minutes.</p></div>
+    <div class="page-head">
+      <div class="tk-head-main">
+        <h1 class="page-title">Tickets<i class="tk-caret" aria-hidden="true"></i></h1>
+        <p class="tk-head-prompt" aria-hidden="true">heimdall&gt; tickets --status --velocity ${esc(weeks)}</p>
+        <p class="page-sub">Progress in the Plane ticket system — read-only aggregates, refreshed every 5 minutes.</p>
+      </div>
+      <div class="tk-head-meta" aria-hidden="true">
+        <span class="tk-head-chip">SYS.PLANE // RO-AGG</span>
+        <span class="tk-head-chip">REFRESH 300S</span>
+      </div>
+    </div>
     ${body}</div>`;
   return pageShell({
     title: 'Heimdall — Tickets', active: '/tickets', gitVersion, content,
-    head: `  <link rel="stylesheet" href="/css/tickets.css?v=${esc(gitVersion || 'dev')}">`,
+    head: `  <link rel="stylesheet" href="/css/fonts.css?v=${v}">\n  <link rel="stylesheet" href="/css/tickets.css?v=${v}">`,
   });
 }
 
