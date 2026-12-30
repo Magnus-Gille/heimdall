@@ -2,14 +2,125 @@
 .tickets-page .tk-sub { color: var(--text-muted); font-size: 0.8rem; display: block; margin: var(--space-1) 0; }
 .tickets-page .tk-warn { color: var(--status-warn); margin: var(--space-2) 0; }
 .tickets-page .kpi-row { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+
+/* ---- Overview 7d net badge --------------------------------------------- */
+.tk-net-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tk-net-badge.is-ok {
+  color: var(--status-ok);
+  background: var(--status-ok-bg);
+  border-color: color-mix(in srgb, var(--status-ok) 45%, transparent);
+}
+.tk-net-badge.is-warn {
+  color: var(--status-warn);
+  background: var(--status-warn-bg);
+  border-color: color-mix(in srgb, var(--status-warn) 45%, transparent);
+}
+.tk-net-badge.is-stale {
+  color: var(--text-muted);
+  background: var(--status-stale-bg);
+}
+
+/* ---- Status palette (shared by donut, weekly bars, legend, project bars) */
+.tk-swatch { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; margin-right: 0.35rem; vertical-align: -1px; }
+.seg-done { background: var(--status-ok); stroke: var(--status-ok); }
+.seg-started { background: var(--status-warn); stroke: var(--status-warn); }
+.seg-unstarted { background: var(--status-info); stroke: var(--status-info); }
+.seg-backlog { background: var(--status-stale); stroke: var(--status-stale); }
+.seg-cancelled { background: var(--border-strong); stroke: var(--border-strong); }
+.seg-other {
+  background: color-mix(in srgb, var(--status-warn) 55%, var(--status-crit));
+  stroke: color-mix(in srgb, var(--status-warn) 55%, var(--status-crit));
+}
+
+/* ---- Top two side-by-side chart cards ---------------------------------- */
+.tk-top-charts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: var(--space-4);
+  align-items: stretch;
+}
+.tk-top-charts > .card { min-width: 0; }
+
+/* ---- Chart 1: Status breakdown donut ----------------------------------- */
+.tk-donut-wrap {
+  display: grid;
+  grid-template-columns: minmax(150px, 180px) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: center;
+}
+.tk-donut { width: 100%; max-width: 180px; height: auto; display: block; margin: 0 auto; }
+.tk-donut-bezel { fill: var(--surface-raised); stroke: var(--border-strong); stroke-width: 1.5; }
+.tk-donut-inner { fill: var(--surface-base); stroke: var(--border); stroke-width: 1; }
+.tk-donut-track { fill: none; stroke: var(--track); stroke-width: 18; }
+.tk-donut-seg { fill: none; stroke-width: 18; stroke-linecap: butt; }
+.tk-donut-pct {
+  fill: var(--text-bright);
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.tk-donut-sub {
+  fill: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.tk-donut-total { font-size: 9.5px; }
+
+.tk-donut-legend { width: 100%; border-collapse: collapse; font-family: var(--font-mono); font-size: 0.82rem; }
+.tk-donut-legend th,
+.tk-donut-legend td { padding: 0.28rem 0; border-bottom: 1px solid var(--border); }
+.tk-donut-legend tr:last-child th,
+.tk-donut-legend tr:last-child td { border-bottom: 0; }
+.tk-donut-legend th { text-align: left; font-weight: 500; color: var(--text); white-space: nowrap; }
+.tk-donut-legend .tk-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: var(--space-3); }
+.tk-donut-legend .tk-count { color: var(--text-bright); font-weight: 600; }
+.tk-donut-legend .tk-share { color: var(--text-muted); width: 3.2rem; }
+.tk-donut-legend tr.is-zero th,
+.tk-donut-legend tr.is-zero td { opacity: 0.55; }
+
+/* ---- Chart 2: Opened vs Closed (weekly grouped bar chart) -------------- */
+.tk-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.tk-chart-legend { display: flex; align-items: center; gap: var(--space-4); }
+.tk-chart-legend span { display: inline-flex; align-items: center; }
+.tk-velocity-summary { font-variant-numeric: tabular-nums; }
+.tk-velocity-summary strong { color: var(--text-bright); }
+
+.tk-weekly { width: 100%; height: auto; max-height: 240px; display: block; }
+.tk-gridline { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 3; }
+.tk-axis { stroke: var(--border-strong); stroke-width: 1; }
+.tk-wbar-opened { fill: var(--status-warn); }
+.tk-wbar-closed { fill: var(--status-ok); }
+.tk-wval { font-family: var(--font-mono); font-size: 8.5px; font-variant-numeric: tabular-nums; fill: var(--text-muted); }
+.tk-wval.is-opened { fill: var(--status-warn); }
+.tk-wval.is-closed { fill: var(--status-ok); }
+.tk-wlab { font-family: var(--font-mono); font-size: 9px; font-variant-numeric: tabular-nums; fill: var(--text-muted); }
+
+/* ---- Project breakdown bars & progress rows ---------------------------- */
 .tk-legend { display: flex; flex-wrap: wrap; gap: var(--space-4); font-size: 0.8rem; color: var(--text-muted); margin-bottom: var(--space-3); }
-.tk-swatch { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 2px; margin-right: 0.35rem; }
-.seg-done { background: var(--status-ok); }
-.seg-started { background: var(--status-info); }
-.seg-unstarted { background: var(--accent-2); }
-.seg-backlog { background: var(--status-stale); }
-.seg-cancelled { background: var(--border-strong); }
-.seg-other { background: var(--status-warn); }
 .tk-table { width: 100%; border-collapse: collapse; }
 .tk-table th { text-align: left; width: 6rem; font-weight: 600; color: var(--text-bright); padding: 0.2rem 0; }
 .tk-table .tk-num { text-align: right; white-space: nowrap; color: var(--text-muted); padding-left: var(--space-3); font-size: 0.85rem; }
@@ -22,7 +133,12 @@
 .tk-fill { display: block; height: 100%; background: var(--status-ok); border-radius: 3px; }
 .tk-marker { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-bright); }
 .tk-prow .tk-num { font-size: 0.85rem; color: var(--text-muted); }
-.tk-weekly { width: 100%; height: auto; max-height: 220px; }
-.tk-wbar { fill: var(--accent); }
-.tk-axis { stroke: var(--border-strong); stroke-width: 1; }
-.tk-wval, .tk-wlab { fill: var(--text-muted); font-size: 9px; }
+
+/* ---- Responsive stacking ----------------------------------------------- */
+@media (max-width: 860px) {
+  .tk-top-charts { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .tk-donut-wrap { grid-template-columns: 1fr; justify-items: center; }
+  .tk-donut-legend { max-width: 280px; }
+}
