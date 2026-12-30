@@ -279,14 +279,28 @@ async function renderPanel(panel, deps = {}) {
 
   switch (view) {
     case 'overview': {
-      const [health, operations] = await Promise.all([
+      const host = instanceIdOf(descriptor);
+      let row = null;
+      try {
+        row = db ? getLatestFleet(db, host) : null;
+      } catch { /* fallback to residency hostMemory */ }
+      const safeFetch = (fn) => (typeof fn === 'function' ? Promise.resolve().then(() => fn(base)).catch(() => null) : Promise.resolve(null));
+      const [health, operations, residencyResult, modelsResult] = await Promise.all([
         m5.fetchHealth(base),
         m5.fetchOperations(base),
+        safeFetch(m5.fetchResidency),
+        safeFetch(m5.fetchModels),
       ]);
+      const residency = residencyResult && residencyResult.residency ? residencyResult.residency : null;
+      const models = modelsResult && Array.isArray(modelsResult.models) ? modelsResult.models : null;
       return html.m5OverviewCard({
         health,
         usage: operations.summary || null,
         error: operations.error || null,
+        hostMemory: buildHostMemorySnapshot(host, row, now),
+        residency,
+        models,
+        now,
       });
     }
 

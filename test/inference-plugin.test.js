@@ -617,6 +617,177 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('503'));
   });
 
+  it('overview: renders 5 retro circular gauges with fleet GPU push, INFER-772 metrics, and loaded-model pills', async () => {
+    const now = Date.parse('2026-12-30T12:00:00.000Z');
+    const row = {
+      hostname: 'm5',
+      received_at: '2026-12-30T11:59:45.000Z',
+      extra: JSON.stringify({
+        gpu_mem_used_bytes: 50 * (1024 ** 3),
+        gpu_mem_total_bytes: 100 * (1024 ** 3),
+      }),
+    };
+    const m5 = fakeM5({
+      fetchHealth: async () => ({ ok: true }),
+      fetchResidency: async () => ({
+        residency: {
+          models: [
+            { model: 'qwen4-35b-a3b', state: 'ready', ttl: 1800, activityState: 'serving', activeCount: 2, lastUseTs: now },
+            { model: 'mellum', state: 'ready', ttl: 900, activityState: 'idle', activeCount: 0, lastUseTs: now - 60000 },
+            { model: 'embedding-gemma-2', state: 'ready', ttl: null, activityState: 'idle', activeCount: 0, lastUseTs: now - 120000 },
+          ],
+          hostMemory: { gttUsedBytes: 10 * (1024 ** 3), gttTotalBytes: 100 * (1024 ** 3) },
+          gpuAttribution: null,
+          oom: null,
+        },
+      }),
+      fetchModels: async () => ({
+        models: [
+          { key: 'qwen4-35b-a3b', displayName: 'Qwen4 35B', type: 'llm', loaded: true },
+          { key: 'embedding-gemma-2', displayName: 'EmbeddingGemma 2', type: 'embedding', loaded: true },
+        ],
+      }),
+      fetchOperations: async () => ({ summary: {
+        generatedAt: '2026-12-30T12:00:00.000Z', activeRequests: 2,
+        lastUsedAt: '2026-12-30T11:59:00.000Z',
+        last24Hours: { requests: 100, requestTimeMs: 20_280_000 }, // 5h 38m
+        last24HoursByTier: {
+          owner: { requests: 80, requestTimeMs: 16_000_000 },
+          guest: { requests: 20, requestTimeMs: 4_280_000 },
+          other: { requests: 0, requestTimeMs: 0 },
+        },
+        last24HoursPerformance: {
+          prefixCacheHitRatePct: 68,
+          decodeTokPerSec: 94.5,
+          okRatePct: 99,
+          okCount: 99,
+          errorCount: 1,
+        },
+        last7Days: { requests: 200, requestTimeMs: 40_000_000 },
+        last7DaysGuestBreakdown: {
+          byModel: [
+            {
+              model: 'qwen4-35b-a3b',
+              requests: 20,
+              promptTokens: 12000,
+              completionTokens: 4500,
+              totalTokens: 16500,
+              medianTotalMs: 920,
+              p95TotalMs: 2500,
+              medianQueueWaitMs: 15,
+              p95QueueWaitMs: 180,
+            },
+          ],
+          byOutcome: [
+            { outcome: 'ok', errorClass: null, requests: 19 },
+            { outcome: 'error', errorClass: 'timeout', requests: 1 },
+          ],
+        },
+        daily: [{ date: '2026-12-30', requests: 100, requestTimeMs: 20_280_000 }],
+      } }),
+    });
+    const html = await renderPanel(panel('overview'), {
+      db: {},
+      m5,
+      descriptor: DESCRIPTOR,
+      getLatestFleetMetric: () => row,
+      now,
+    });
+    assert.equal((html.match(/class="m5-gauge /g) || []).length, 5, 'renders exactly 5 circular retro gauges');
+    assert.ok(html.includes('50.0') && html.includes('of 100.0 GiB · 50%'), 'fleet push wins over residency fallback');
+    assert.ok(html.includes('5h 38m req time'));
+    assert.ok(html.includes('68') && html.includes('Prefix cache'));
+    assert.ok(html.includes('94.5') && html.includes('tok/s'));
+    assert.ok(html.includes('99') && html.includes('99 ok · 1 err'));
+    assert.ok(html.includes('m5-loaded-pill is-active') && html.includes('Qwen4 35B') && html.includes('active (2)'));
+    assert.ok(html.includes('m5-loaded-pill is-embed') && html.includes('EmbeddingGemma 2') && html.includes('embed'));
+    assert.ok(html.includes('m5-loaded-pill is-idle') && html.includes('mellum') && html.includes('idle'));
+    assert.ok(html.includes('Guest workload (7d)'));
+    assert.ok(html.includes('17k') && html.includes('16500 total tokens'));
+    assert.ok(html.includes('920ms / 2.5s'));
+    assert.ok(html.includes('15ms / 180ms'));
+    assert.ok(html.includes('error · timeout: 1'));
+  });
+
+  it('overview: falls back to residency.hostMemory and renders graceful — awaiting states', async () => {
+    const m5 = fakeM5({
+      fetchHealth: async () => ({ ok: true }),
+      fetchResidency: async () => ({
+        residency: {
+          models: [],
+          hostMemory: { gttUsedBytes: 25 * (1024 ** 3), gttTotalBytes: 100 * (1024 ** 3) },
+          gpuAttribution: null,
+          oom: null,
+        },
+      }),
+      fetchModels: async () => ({ models: [] }),
+      fetchOperations: async () => ({ summary: {
+        generatedAt: '2026-12-30T12:00:00.000Z', activeRequests: 0,
+        lastUsedAt: null,
+        last24Hours: { requests: 0, requestTimeMs: 0 },
+        last24HoursByTier: {
+          owner: { requests: 0, requestTimeMs: 0 },
+          guest: { requests: 0, requestTimeMs: 0 },
+          other: { requests: 0, requestTimeMs: 0 },
+        },
+        last7Days: { requests: 0, requestTimeMs: 0 },
+        daily: [],
+      } }),
+    });
+    const html = await renderPanel(panel('overview'), { m5, descriptor: DESCRIPTOR });
+    assert.ok(html.includes('25.0') && html.includes('of 100.0 GiB · 25%'), 'uses residency.hostMemory fallback');
+    assert.equal((html.match(/class="m5-gauge-sub">awaiting INFER-772</g) || []).length, 3, 'three INFER-772 gauges show graceful awaiting state');
+    assert.ok(html.includes('Awaiting INFER-771'));
+  });
+
+  it('overview: renders empty guest state and escapes XSS in guest breakdown', async () => {
+    const base = {
+      generatedAt: '2026-12-30T12:00:00.000Z', activeRequests: 0, lastUsedAt: null,
+      last24Hours: { requests: 1, requestTimeMs: 1000 },
+      last24HoursByTier: {
+        owner: { requests: 0, requestTimeMs: 0 },
+        guest: { requests: 1, requestTimeMs: 1000 },
+        other: { requests: 0, requestTimeMs: 0 },
+      },
+      last7Days: { requests: 1, requestTimeMs: 1000 },
+      daily: [],
+    };
+    const emptyHtml = await renderPanel(panel('overview'), {
+      m5: fakeM5({
+        fetchHealth: async () => ({ ok: true }),
+        fetchResidency: async () => ({ error: 'off' }),
+        fetchModels: async () => ({ error: 'off' }),
+        fetchOperations: async () => ({ summary: { ...base, last7DaysGuestBreakdown: { byModel: [], byOutcome: [] } } }),
+      }),
+      descriptor: DESCRIPTOR,
+    });
+    assert.ok(emptyHtml.includes('No guest traffic in last 7 days'));
+
+    const xssHtml = await renderPanel(panel('overview'), {
+      m5: fakeM5({
+        fetchHealth: async () => ({ ok: true }),
+        fetchResidency: async () => ({ error: 'off' }),
+        fetchModels: async () => ({ error: 'off' }),
+        fetchOperations: async () => ({ summary: {
+          ...base,
+          last7DaysGuestBreakdown: {
+            byModel: [{
+              model: '<script>alert(1)</script>',
+              requests: 1, promptTokens: 1, completionTokens: 1, totalTokens: 2,
+              medianTotalMs: 10, p95TotalMs: 20, medianQueueWaitMs: 0, p95QueueWaitMs: 0,
+            }],
+            byOutcome: [{ outcome: '<b>err</b>', errorClass: '<img src=x>', requests: 1 }],
+          },
+        } }),
+      }),
+      descriptor: DESCRIPTOR,
+    });
+    assert.ok(!xssHtml.includes('<script>alert(1)</script>'));
+    assert.ok(xssHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+    assert.ok(!xssHtml.includes('<img src=x>'));
+    assert.ok(xssHtml.includes('&lt;img src=x&gt;'));
+  });
+
   const QUEUE = {
     schema: 'm5-queue/v1', generatedAt: '2026-12-28T18:00:00.000Z', total: 5,
     items: [
@@ -653,6 +824,35 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok((await renderQueue(200, empty)).includes('>None<'));
     const partial = await renderQueue(200, { ...empty, unknown: ['evals'] });
     assert.ok(partial.includes('None known') && partial.includes('the eval queue') && partial.includes('There may be more jobs'));
+  });
+
+  it('queue: renders 3-stage pipeline idle, busy modelCalls-only, FIFO waiting chips, and holds banner', async () => {
+    const idle = await renderQueue(200, {
+      ...QUEUE, items: [], total: 0, blocks: [], planned: [], modelCalls: { running: 0, waiting: 0 },
+    });
+    assert.ok(idle.includes('IDLE'));
+    assert.ok(idle.includes('GPU free · ready for inference'));
+    assert.ok(!idle.includes('m5-holds-banner'), 'holds banner hidden cleanly when empty');
+
+    const busyCallsOnly = await renderQueue(200, {
+      ...QUEUE, items: [], total: 0, blocks: [], planned: [], modelCalls: { running: 2, waiting: 3 },
+    });
+    assert.ok(busyCallsOnly.includes('2 active'));
+    assert.ok(busyCallsOnly.includes('2 active model calls on GPU'));
+    assert.ok(busyCallsOnly.includes('3 waiting'));
+    assert.ok(busyCallsOnly.includes('3 queued model calls'));
+    assert.ok(!busyCallsOnly.includes('IDLE'));
+
+    const maint = await renderQueue(200, {
+      ...QUEUE,
+      blocks: [{ kind: 'maintenance', name: null, since: null, until: '2026-12-28T20:00:00.000Z' }],
+      planned: [],
+    });
+    assert.ok(maint.includes('m5-holds-banner'));
+    assert.ok(maint.includes('Closed for maintenance until 21:00'));
+    assert.ok(maint.includes('m5-pipe-pos">#1'));
+    assert.ok(maint.includes('1d wait'));
+    assert.ok(maint.includes('m5-pipe-progress'));
   });
 
   it('queue: an older gateway, an error and a malformed answer are unavailable, not empty', async () => {

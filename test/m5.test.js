@@ -809,6 +809,14 @@ async function testFetchResidencyValidPayload() {
       activeCount: 0,
       lastUseTs: 1798553041454,
     }],
+    hostMemory: {
+      status: 'available',
+      memTotalBytes: 131738509312,
+      memAvailableBytes: 90811219968,
+      cmaFreeBytes: 295645184,
+      gttUsedBytes: 33120329728,
+      gttTotalBytes: 107374182400,
+    },
     gpuAttribution: {
       status: 'attributed',
       unattributedGpuBytes: 33120329728,
@@ -834,6 +842,7 @@ async function testFetchResidencyValidPayload() {
   });
   assert.strictEqual(overlong.residency.models[0].activityState, null);
   assert.strictEqual(overlong.residency.models[0].activeCount, 1);
+  assert.strictEqual(overlong.residency.hostMemory, null);
   assert.strictEqual(overlong.residency.gpuAttribution, null);
   assert.strictEqual(overlong.residency.oom, null);
   console.log('  PASS: fetchResidency validates and normalizes the live payload');
@@ -869,6 +878,7 @@ async function testFetchResidencyMalformedAndNetwork() {
     { models: [{ model: 'm1', state: 'ready', activity: 'bad' }] },
     { models: [{ model: 'm1', state: 'ready', lastUse: [] }] },
     { models: [], gpuAttribution: 'bad' },
+    { models: [], hostMemory: 'bad' },
     { models: [], resourceEvidence: 'bad' },
     { models: [], resourceEvidence: { oom: [] } },
   ];
@@ -885,6 +895,211 @@ async function testFetchResidencyMalformedAndNetwork() {
   const nullOpts = await fetchResidency('http://m5.test', 'k', null);
   assert.strictEqual(typeof nullOpts.error, 'string');
   console.log('  PASS: fetchResidency rejects malformed payloads and catches network errors');
+}
+
+async function testFetchOperationsGuestBreakdown() {
+  const baseValid = {
+    generatedAt: '2026-12-30T12:00:00.000Z', activeRequests: 0, lastUsedAt: null,
+    last24Hours: { requests: 2, requestTimeMs: 2000 },
+    last24HoursByTier: {
+      owner: { requests: 1, requestTimeMs: 1000 },
+      guest: { requests: 1, requestTimeMs: 1000 },
+      other: { requests: 0, requestTimeMs: 0 },
+    },
+    last7Days: { requests: 10, requestTimeMs: 10000 },
+    daily: [],
+  };
+
+  // Absent -> null (older gateway compatibility)
+  const absent = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => baseValid }),
+  });
+  assert.strictEqual(absent.summary.last7DaysGuestBreakdown, null);
+  assert.strictEqual(absent.summary.last24HoursPerformance, null);
+
+  // Valid breakdown with extra unexpected keys stripped
+  const valid = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last7DaysGuestBreakdown: {
+        aliases: ['secret-alias'],
+        principals: ['user-123'],
+        byModel: [{
+          model: 'qwen4-35b-a3b',
+          requests: 12,
+          promptTokens: 4000,
+          completionTokens: 2000,
+          totalTokens: 6000,
+          medianTotalMs: 850.5,
+          p95TotalMs: 2400,
+          medianQueueWaitMs: 12,
+          p95QueueWaitMs: null,
+          key: 'strip-key',
+          prompt: 'strip-prompt',
+        }],
+        byOutcome: [
+          { outcome: 'ok', errorClass: null, requests: 10, principal: 'strip-me' },
+          { outcome: 'error', errorClass: 'timeout', requests: 2, content: 'strip-me' },
+        ],
+      },
+    }) }),
+  });
+  assert.deepStrictEqual(valid.summary.last7DaysGuestBreakdown, {
+    byModel: [{
+      model: 'qwen4-35b-a3b',
+      requests: 12,
+      promptTokens: 4000,
+      completionTokens: 2000,
+      totalTokens: 6000,
+      medianTotalMs: 850.5,
+      p95TotalMs: 2400,
+      medianQueueWaitMs: 12,
+      p95QueueWaitMs: null,
+    }],
+    byOutcome: [
+      { outcome: 'ok', errorClass: null, requests: 10 },
+      { outcome: 'error', errorClass: 'timeout', requests: 2 },
+    ],
+  });
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.last7DaysGuestBreakdown, 'aliases'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.last7DaysGuestBreakdown.byModel[0], 'prompt'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.last7DaysGuestBreakdown.byOutcome[0], 'principal'), false);
+
+  // Empty breakdown is valid
+  const empty = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last7DaysGuestBreakdown: { byModel: [], byOutcome: [] },
+    }) }),
+  });
+  assert.deepStrictEqual(empty.summary.last7DaysGuestBreakdown, { byModel: [], byOutcome: [] });
+
+  // Malformed payloads rejected
+  const tooMany = Array.from({ length: 51 }, (_, i) => ({
+    model: `m-${i}`, requests: 1, promptTokens: 1, completionTokens: 1, totalTokens: 2,
+    medianTotalMs: null, p95TotalMs: null, medianQueueWaitMs: null, p95QueueWaitMs: null,
+  }));
+  const badBreakdowns = [
+    'nope',
+    { byModel: 'bad', byOutcome: [] },
+    { byModel: tooMany, byOutcome: [] },
+    { byModel: [{ model: '', requests: 1, promptTokens: 0, completionTokens: 0, totalTokens: 0 }], byOutcome: [] },
+    { byModel: [{ model: 'x'.repeat(121), requests: 1, promptTokens: 0, completionTokens: 0, totalTokens: 0 }], byOutcome: [] },
+    { byModel: [{ model: 'm', requests: 1.5, promptTokens: 0, completionTokens: 0, totalTokens: 0 }], byOutcome: [] },
+    { byModel: [{ model: 'm', requests: 1, promptTokens: -1, completionTokens: 0, totalTokens: 0 }], byOutcome: [] },
+    { byModel: [{ model: 'm', requests: 1, promptTokens: 0, completionTokens: 0, totalTokens: 0, medianTotalMs: -5 }], byOutcome: [] },
+    { byModel: [], byOutcome: [{ outcome: '', errorClass: null, requests: 1 }] },
+    { byModel: [], byOutcome: [{ outcome: 'error', errorClass: 'x'.repeat(81), requests: 1 }] },
+    { byModel: [], byOutcome: [{ outcome: 'ok', errorClass: null, requests: -1 }] },
+  ];
+  for (const last7DaysGuestBreakdown of badBreakdowns) {
+    const r = await fetchOperations('http://m5.test', 'k', {
+      _fetch: async () => ({ ok: true, json: async () => ({ ...baseValid, last7DaysGuestBreakdown }) }),
+    });
+    assert.strictEqual(r.error, 'usage response malformed');
+  }
+  console.log('  PASS: fetchOperations validates INFER-771 guest breakdown and strips extra keys');
+}
+
+async function testFetchOperationsPerformance24h() {
+  const baseValid = {
+    generatedAt: '2026-12-30T12:00:00.000Z', activeRequests: 0, lastUsedAt: null,
+    last24Hours: { requests: 10, requestTimeMs: 60000 },
+    last24HoursByTier: {
+      owner: { requests: 10, requestTimeMs: 60000 },
+      guest: { requests: 0, requestTimeMs: 0 },
+      other: { requests: 0, requestTimeMs: 0 },
+    },
+    last7Days: { requests: 10, requestTimeMs: 60000 },
+    daily: [],
+  };
+
+  // Nested last24HoursPerformance (ratios 0..1 normalized to pct)
+  const nested = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last24HoursPerformance: {
+        prefixCacheHitRate: 0.64,
+        decodeTokPerSec: 82.4,
+        okRate: 0.992,
+        okCount: 124,
+        errorCount: 1,
+        extraSecret: 'drop-me',
+      },
+    }) }),
+  });
+  assert.deepStrictEqual(nested.summary.last24HoursPerformance, {
+    prefixCacheHitRatePct: 64,
+    decodeTokPerSec: 82.4,
+    okRatePct: 99.2,
+    okCount: 124,
+    errorCount: 1,
+  });
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(nested.summary.last24HoursPerformance, 'extraSecret'), false);
+
+  // Flat additive fields + alternate field names (percentage > 1 preserved)
+  const flat = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      prefixCacheHitRate: 41.5,
+      medianDecodeTokPerSec: 118,
+      successRate: 97,
+    }) }),
+  });
+  assert.deepStrictEqual(flat.summary.last24HoursPerformance, {
+    prefixCacheHitRatePct: 41.5,
+    decodeTokPerSec: 118,
+    okRatePct: 97,
+    okCount: null,
+    errorCount: null,
+  });
+
+  // Invalid values safely ignored -> null
+  const invalid = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      performance24h: { prefixCacheHitRate: 150, decodeTokPerSec: -5, okRate: 'bad' },
+    }) }),
+  });
+  assert.strictEqual(invalid.summary.last24HoursPerformance, null);
+  console.log('  PASS: fetchOperations parses optional INFER-772 trailing-24h performance fields');
+}
+
+async function testFetchQueueModelCalls() {
+  const { fetchQueue } = require('../src/m5');
+  const baseQueue = {
+    schema: 'm5-queue/v1',
+    generatedAt: '2026-12-30T12:00:00.000Z',
+    total: 0,
+    items: [],
+    blocks: [],
+    planned: [],
+    unknown: [],
+  };
+
+  // Absent on older gateway -> null
+  const older = await fetchQueue('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, status: 200, json: async () => baseQueue }),
+  });
+  assert.strictEqual(older.queue.modelCalls, null);
+
+  // Present and valid -> strips extra keys
+  const withCalls = await fetchQueue('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, status: 200, json: async () => ({
+      ...baseQueue,
+      modelCalls: { running: 2, waiting: 5, extra: 'strip-me' },
+    }) }),
+  });
+  assert.deepStrictEqual(withCalls.queue.modelCalls, { running: 2, waiting: 5 });
+
+  // Malformed rejected
+  for (const modelCalls of ['bad', { running: -1, waiting: 0 }, { running: 1.2, waiting: 0 }, { running: 0, waiting: 'x' }]) {
+    const bad = await fetchQueue('http://m5.test', 'k', {
+      _fetch: async () => ({ ok: true, status: 200, json: async () => ({ ...baseQueue, modelCalls }) }),
+    });
+    assert.strictEqual(bad.error, 'queue response malformed');
+  }
+  console.log('  PASS: fetchQueue validates optional modelCalls contract');
 }
 
 async function main() {
@@ -934,6 +1149,9 @@ async function main() {
   await testFetchMetricsNetworkFailure();
   await testFetchOperationsContract();
   await testFetchOperationsRejectsMalformed();
+  await testFetchOperationsGuestBreakdown();
+  await testFetchOperationsPerformance24h();
+  await testFetchQueueModelCalls();
   await testFetchHealthContract();
   await testFetchResidencyValidPayload();
   await testFetchResidencyHttpErrors();

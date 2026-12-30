@@ -310,6 +310,11 @@ const M5_QUEUE_WAIT = {
   evals_paused: 'eval queue paused', no_free_slot: 'no free slot', memory: 'not enough memory', host_memory: 'not enough memory',
 };
 const M5_QUEUE_UNKNOWN = { jobs: 'heavy jobs', evals: 'the eval queue', evals_plan: 'when the eval queue opens or closes' };
+const M5_DAY_MS = 86_400_000;
+const M5_DECODE_REF_TPS = 150;
+const M5_GAUGE_R = 46;
+const M5_GAUGE_CIRC = 2 * Math.PI * M5_GAUGE_R;
+const M5_GAUGE_ARC = M5_GAUGE_CIRC * (240 / 360);
 
 /** Swedish local time; the date only when it is not today. */
 function m5QueueTime(at, now) {
@@ -320,57 +325,416 @@ function m5QueueTime(at, now) {
   return `${new Date(at).toLocaleDateString('en-GB', { ...zone, weekday: 'short', day: 'numeric', month: 'short' })} ${clock}`;
 }
 
+function m5FormatCompactInt(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '')}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1).replace(/\.0$/, '')}k`;
+  return String(Math.round(n));
+}
+
+function m5FormatCompactMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec >= 10 ? sec.toFixed(0) : sec.toFixed(1)}s`;
+  return m5Duration(ms);
+}
+
+function m5WaitReason(waitsFor) {
+  const code = waitsFor.replace(/^fence:/, '');
+  return Object.hasOwn(M5_QUEUE_WAIT, code) ? M5_QUEUE_WAIT[code] : code.replace(/_/g, ' ');
+}
+
+function m5WaitAge(queuedAt, generatedAt) {
+  if (!queuedAt || !generatedAt) return null;
+  const elapsed = Date.parse(generatedAt) - Date.parse(queuedAt);
+  if (!Number.isFinite(elapsed) || elapsed < 60_000) return null;
+  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}m wait`;
+  if (elapsed < M5_DAY_MS) return `${Math.floor(elapsed / 3_600_000)}h wait`;
+  return `${Math.floor(elapsed / M5_DAY_MS)}d wait`;
+}
+
 function m5QueueCard({ queue, error }) {
   if (!queue) {
     return `<h3>Jobs</h3><div class="m5-note">Job list unavailable${error ? ` — ${esc(error)}` : ''}.</div>`;
   }
   const at = (v) => m5QueueTime(v, queue.generatedAt);
-  const row = (item) => {
-    const facts = [];
-    if (item.progress) facts.push(`${item.progress.done} of ${item.progress.total} done`);
-    if (item.state === 'running') {
-      if (item.startedAt) facts.push(`since ${at(item.startedAt)}`);
-      if (item.endsBy) facts.push(`ends by ${at(item.endsBy)}`);
-    } else {
-      if (item.state === 'unknown') facts.push('state unknown');
-      if (item.queuedAt) facts.push(`queued ${at(item.queuedAt)}`);
-      if (item.waitsFor) {
-        const code = item.waitsFor.replace(/^fence:/, '');
-        facts.push(Object.hasOwn(M5_QUEUE_WAIT, code) ? M5_QUEUE_WAIT[code] : code.replace(/_/g, ' '));
-      }
-    }
-    const kind = M5_QUEUE_SOURCE[item.source];
-    return `<li class="m5-job${item.state === 'running' ? ' is-running' : ''}">
-      <span class="m5-job-name">${esc(item.name || kind)}</span>
-      <span class="m5-job-kind">${item.name ? esc(kind) : ''}</span>
-      <span class="m5-job-facts">${esc(facts.join(' · '))}</span>
-    </li>`;
-  };
   const running = queue.items.filter((i) => i.state === 'running');
   const waiting = queue.items.filter((i) => i.state !== 'running');
-  const section = (title, items, empty) => `<div class="m5-model-section"><div class="m5-model-section-label">${title}</div>${
-    items.length ? `<ul class="m5-jobs">${items.map(row).join('')}</ul>` : `<span class="m5-muted">${empty}</span>`}</div>`;
+  const modelCalls = queue.modelCalls && typeof queue.modelCalls === 'object' ? queue.modelCalls : null;
+  const runningCalls = modelCalls && typeof modelCalls.running === 'number' && Number.isFinite(modelCalls.running)
+    ? modelCalls.running
+    : null;
+  const waitingCalls = modelCalls && typeof modelCalls.waiting === 'number' && Number.isFinite(modelCalls.waiting)
+    ? modelCalls.waiting
+    : null;
+  const isBusy = running.length > 0 || (runningCalls != null && runningCalls > 0);
+  const gpuCount = runningCalls != null ? Math.max(runningCalls, running.length) : running.length;
+  const queueDepth = waitingCalls != null ? Math.max(waitingCalls, waiting.length) : waiting.length;
 
-  const notes = queue.blocks.map((b) => {
+  const holdItems = queue.blocks.map((b) => {
     const until = b.until ? ` until ${at(b.until)}` : '';
-    if (b.kind === 'maintenance') return `Closed for maintenance${until}`;
-    if (b.kind === 'model_hold') return `Reserved for ${b.name || 'one model'}${until}`;
-    if (b.kind === 'key_hold') return `Reserved for one key${until}`;
-    return 'Eval queue paused';
+    if (b.kind === 'maintenance') return { tone: 'is-crit', glyph: '■', text: `Closed for maintenance${until}` };
+    if (b.kind === 'model_hold') return { tone: 'is-crit', glyph: '■', text: `Reserved for ${b.name || 'one model'}${until}` };
+    if (b.kind === 'key_hold') return { tone: 'is-warn', glyph: '▲', text: `Reserved for one key${until}` };
+    return { tone: 'is-warn', glyph: '▲', text: 'Eval queue paused' };
   });
-  for (const p of queue.planned) notes.push(`Eval queue ${p.action === 'evals_resume' ? 'opens' : 'closes'} ${at(p.at)}`);
+  for (const p of queue.planned) {
+    holdItems.push({ tone: 'is-info', glyph: '◇', text: `Eval queue ${p.action === 'evals_resume' ? 'opens' : 'closes'} ${at(p.at)}` });
+  }
+  const holdsBanner = holdItems.length
+    ? `<div class="m5-holds-banner" role="status" aria-label="Holds and scheduled windows">${holdItems.map((h) => `<span class="m5-hold-item ${h.tone}"><span aria-hidden="true">${h.glyph}</span> ${esc(h.text)}</span>`).join('')}</div>`
+    : '';
+
+  const gpuCard = (item) => {
+    const kind = M5_QUEUE_SOURCE[item.source] || item.source;
+    const facts = [];
+    if (item.progress) facts.push(`${item.progress.done} of ${item.progress.total} done`);
+    if (item.startedAt) facts.push(`since ${at(item.startedAt)}`);
+    if (item.endsBy) facts.push(`ends by ${at(item.endsBy)}`);
+    const hasBar = item.progress && item.progress.total > 0;
+    const pct = hasBar ? Math.max(0, Math.min(100, Math.round((item.progress.done / item.progress.total) * 100))) : 0;
+    const progressBar = hasBar
+      ? `<div class="m5-pipe-progress" role="progressbar" aria-label="${esc(item.name || kind)} progress" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`
+      : '';
+    return `<li class="m5-pipe-card is-running">
+      <div class="m5-pipe-card-top">
+        <span class="m5-pipe-source">${esc(kind)}</span>
+        <span class="m5-pipe-live"><span class="m5-pulse-dot" aria-hidden="true"></span>active</span>
+      </div>
+      <div class="m5-pipe-name">${esc(item.name || kind)}</div>
+      ${progressBar}
+      ${facts.length ? `<div class="m5-pipe-facts">${esc(facts.join(' · '))}</div>` : ''}
+    </li>`;
+  };
+
+  const waitCard = (item, idx) => {
+    const kind = M5_QUEUE_SOURCE[item.source] || item.source;
+    const facts = [];
+    if (item.progress) facts.push(`${item.progress.done} of ${item.progress.total} done`);
+    if (item.state === 'unknown') facts.push('state unknown');
+    if (item.queuedAt) facts.push(`queued ${at(item.queuedAt)}`);
+    if (item.waitsFor) facts.push(m5WaitReason(item.waitsFor));
+    const waitAge = item.queuedAt ? m5WaitAge(item.queuedAt, queue.generatedAt) : null;
+    return `<li class="m5-pipe-card is-waiting">
+      <div class="m5-pipe-card-top">
+        <span class="m5-pipe-pos">#${idx + 1}</span>
+        <span class="m5-pipe-source">${esc(kind)}</span>
+        ${waitAge ? `<span class="m5-pipe-age">${esc(waitAge)}</span>` : ''}
+      </div>
+      <div class="m5-pipe-name">${esc(item.name || kind)}</div>
+      ${facts.length ? `<div class="m5-pipe-facts">${esc(facts.join(' · '))}</div>` : ''}
+    </li>`;
+  };
+
   const missingQueues = queue.unknown.filter((u) => u !== 'evals_plan');
   const none = missingQueues.length ? 'None known' : 'None';
+  const gpuBody = running.length
+    ? `<ul class="m5-pipe-cards">${running.map(gpuCard).join('')}</ul>`
+    : (isBusy
+      ? `<div class="m5-pipe-busy-summary"><span class="m5-pulse-dot" aria-hidden="true"></span> ${esc(String(runningCalls))} active model call${runningCalls === 1 ? '' : 's'} on GPU</div>`
+      : '<div class="m5-pipe-idle"><span aria-hidden="true">●</span> GPU free · ready for inference</div>');
+  const queueBody = waiting.length
+    ? `<ul class="m5-pipe-cards is-fifo">${waiting.map(waitCard).join('')}</ul>`
+    : (waitingCalls != null && waitingCalls > 0
+      ? `<div class="m5-pipe-wait-summary">▲ ${esc(String(waitingCalls))} queued model call${waitingCalls === 1 ? '' : 's'} · <span class="m5-muted">${none}</span></div>`
+      : `<div class="m5-pipe-empty"><span class="m5-muted">${none}</span></div>`);
+
+  const gpuBadge = isBusy
+    ? `<span class="m5-stage-badge is-active"><span class="m5-pulse-dot" aria-hidden="true"></span> ${esc(String(gpuCount))} active</span>`
+    : '<span class="m5-stage-badge is-idle"><span aria-hidden="true">●</span> IDLE</span>';
+  const queueBadge = queueDepth > 0
+    ? `<span class="m5-stage-badge is-warn"><span aria-hidden="true">▲</span> ${esc(String(queueDepth))} waiting</span>`
+    : '<span class="m5-stage-badge is-idle">0 waiting</span>';
+
   const hidden = Math.max(0, queue.total - queue.items.length);
   return `<h3>Jobs</h3>
-    ${notes.length ? `<div class="m5-model-chips">${notes.map((n) => `<span class="m5-model-chip">${esc(n)}</span>`).join('')}</div>` : ''}
-    ${section('Running', running, none)}
-    ${section('Waiting', waiting, none)}
+    ${holdsBanner}
+    <div class="m5-pipeline">
+      <section class="m5-stage m5-stage-gpu ${isBusy ? 'is-busy' : 'is-idle'}" aria-label="On GPU now">
+        <div class="m5-stage-head">
+          <span class="m5-stage-title">On GPU now</span>
+          ${gpuBadge}
+        </div>
+        ${gpuBody}
+      </section>
+      <div class="m5-pipe-arrow" aria-hidden="true">‹</div>
+      <section class="m5-stage m5-stage-queue ${queueDepth > 0 ? 'is-waiting' : 'is-idle'}" aria-label="In queue, waiting">
+        <div class="m5-stage-head">
+          <span class="m5-stage-title">In queue · Waiting</span>
+          ${queueBadge}
+        </div>
+        ${queueBody}
+      </section>
+    </div>
     ${hidden ? `<div class="m5-note">${esc(String(hidden))} more not listed.</div>` : ''}
     ${queue.unknown.length ? `<div class="m5-note m5-queue-unknown"><strong>Could not read</strong> ${esc(queue.unknown.map((u) => M5_QUEUE_UNKNOWN[u]).join(' or '))}.${missingQueues.length ? ' There may be more jobs.' : ''}</div>` : ''}`;
 }
 
-function m5OverviewCard({ health, usage, error }) {
+function m5RenderRetroGauge({ label, value, unit = '', pct = null, tone = 'idle', glyph = '○', sub = '' }) {
+  const clamped = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : null;
+  const valLen = clamped != null ? (clamped / 100) * M5_GAUGE_ARC : 0;
+  const trackDash = `${M5_GAUGE_ARC.toFixed(2)} ${M5_GAUGE_CIRC.toFixed(2)}`;
+  const arcDash = `${valLen.toFixed(2)} ${M5_GAUGE_CIRC.toFixed(2)}`;
+  const arcEl = clamped != null && valLen > 0
+    ? `<circle class="m5-gauge-arc is-${esc(tone)}" cx="60" cy="60" r="${M5_GAUGE_R}" stroke-dasharray="${arcDash}" stroke-dashoffset="0" transform="rotate(150 60 60)"/>`
+    : '';
+  const aria = `${label}: ${value}${unit ? ` ${unit}` : ''}${sub ? ` — ${sub}` : ''}`;
+  return `<div class="m5-gauge is-${esc(tone)}" role="img" aria-label="${esc(aria)}">
+    <div class="m5-gauge-dial">
+      <svg class="m5-gauge-svg" viewBox="0 0 120 120" aria-hidden="true">
+        <circle class="m5-gauge-bezel" cx="60" cy="60" r="56"/>
+        <circle class="m5-gauge-inner" cx="60" cy="60" r="52"/>
+        <circle class="m5-gauge-track" cx="60" cy="60" r="${M5_GAUGE_R}" stroke-dasharray="${trackDash}" transform="rotate(150 60 60)"/>
+        ${arcEl}
+      </svg>
+      <div class="m5-gauge-readout">
+        <span class="m5-gauge-val">${esc(value)}</span>
+        ${unit ? `<span class="m5-gauge-unit">${esc(unit)}</span>` : ''}
+        <span class="m5-gauge-glyph" aria-hidden="true">${glyph}</span>
+      </div>
+    </div>
+    <div class="m5-gauge-label">${esc(label)}</div>
+    ${sub ? `<div class="m5-gauge-sub">${esc(sub)}</div>` : ''}
+  </div>`;
+}
+
+function m5ExtractPerf24h(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const pickPct = (src, keys) => {
+    if (!src || typeof src !== 'object') return null;
+    for (const k of keys) {
+      const v = src[k];
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) continue;
+      if (/Pct$|Percent$/.test(k)) return v <= 100 ? v : null;
+      return v <= 1 ? v * 100 : (v <= 100 ? v : null);
+    }
+    return null;
+  };
+  const pickPos = (src, keys) => {
+    if (!src || typeof src !== 'object') return null;
+    for (const k of keys) {
+      const v = src[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+    }
+    return null;
+  };
+  const pickInt = (src, k) => {
+    const v = src && src[k];
+    return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  };
+  const sources = [usage.last24HoursPerformance, usage.performance24h, usage];
+  let prefixCacheHitRatePct = null;
+  let decodeTokPerSec = null;
+  let okRatePct = null;
+  let okCount = null;
+  let errorCount = null;
+  for (const s of sources) {
+    if (prefixCacheHitRatePct == null) prefixCacheHitRatePct = pickPct(s, ['prefixCacheHitRatePct', 'prefixCacheHitRate']);
+    if (decodeTokPerSec == null) decodeTokPerSec = pickPos(s, ['decodeTokPerSec', 'decodeTokensPerSec', 'medianDecodeTokPerSec', 'meanDecodeTokPerSec']);
+    if (okRatePct == null) okRatePct = pickPct(s, ['okRatePct', 'successRatePct', 'okRate', 'successRate']);
+    if (okCount == null) okCount = pickInt(s, 'okCount');
+    if (errorCount == null) errorCount = pickInt(s, 'errorCount');
+  }
+  if (prefixCacheHitRatePct == null && decodeTokPerSec == null && okRatePct == null) return null;
+  return { prefixCacheHitRatePct, decodeTokPerSec, okRatePct, okCount, errorCount };
+}
+
+function m5ResolveGpuMemory(hostMemory, residency) {
+  if (
+    hostMemory
+    && typeof hostMemory.gpu_mem_used_bytes === 'number' && Number.isFinite(hostMemory.gpu_mem_used_bytes) && hostMemory.gpu_mem_used_bytes >= 0
+    && typeof hostMemory.gpu_mem_total_bytes === 'number' && Number.isFinite(hostMemory.gpu_mem_total_bytes) && hostMemory.gpu_mem_total_bytes > 0
+  ) {
+    return { used: hostMemory.gpu_mem_used_bytes, total: hostMemory.gpu_mem_total_bytes, source: 'fleet push' };
+  }
+  const hm = residency && residency.hostMemory;
+  if (
+    hm
+    && typeof hm.gttUsedBytes === 'number' && Number.isFinite(hm.gttUsedBytes) && hm.gttUsedBytes >= 0
+    && typeof hm.gttTotalBytes === 'number' && Number.isFinite(hm.gttTotalBytes) && hm.gttTotalBytes > 0
+  ) {
+    return { used: hm.gttUsedBytes, total: hm.gttTotalBytes, source: 'residency' };
+  }
+  return null;
+}
+
+function m5RenderLoadedPills(residency, models) {
+  const catalog = new Map();
+  if (Array.isArray(models)) {
+    for (const m of models) {
+      if (!m || typeof m !== 'object') continue;
+      const id = m.key || m.id || m.displayName;
+      if (typeof id === 'string' && id) catalog.set(id, m);
+    }
+  }
+  const merged = new Map();
+  if (residency && Array.isArray(residency.models)) {
+    for (const r of residency.models) {
+      if (!r || typeof r !== 'object' || typeof r.model !== 'string' || !r.model) continue;
+      const cat = catalog.get(r.model) || {};
+      merged.set(r.model, {
+        id: r.model,
+        label: (typeof cat.displayName === 'string' && cat.displayName) || r.model,
+        type: (typeof cat.type === 'string' && cat.type) || null,
+        activityState: typeof r.activityState === 'string' ? r.activityState : null,
+        activeCount: typeof r.activeCount === 'number' && Number.isFinite(r.activeCount) ? r.activeCount : 0,
+      });
+    }
+  }
+  if (Array.isArray(models)) {
+    for (const m of models) {
+      if (!m || typeof m !== 'object' || m.loaded !== true) continue;
+      const id = m.key || m.displayName;
+      if (typeof id !== 'string' || !id || merged.has(id)) continue;
+      merged.set(id, {
+        id,
+        label: (typeof m.displayName === 'string' && m.displayName) || id,
+        type: (typeof m.type === 'string' && m.type) || null,
+        activityState: null,
+        activeCount: 0,
+      });
+    }
+  }
+  if (merged.size === 0) return '';
+  const pills = [...merged.values()].map((m) => {
+    const isActive = m.activityState === 'serving' || m.activeCount > 0;
+    const isEmbed = !isActive && (m.type === 'embedding' || /embed/i.test(m.id) || /embed/i.test(m.label));
+    if (isActive) {
+      const suffix = m.activeCount > 1 ? ` (${Math.floor(m.activeCount)})` : '';
+      return `<span class="m5-loaded-pill is-active"><span class="m5-pulse-dot" aria-hidden="true"></span>${esc(m.label)} <small>active${esc(suffix)}</small></span>`;
+    }
+    if (isEmbed) {
+      return `<span class="m5-loaded-pill is-embed"><span aria-hidden="true">◆</span>${esc(m.label)} <small>embed</small></span>`;
+    }
+    return `<span class="m5-loaded-pill is-idle"><span aria-hidden="true">○</span>${esc(m.label)} <small>idle</small></span>`;
+  }).join('');
+  return `<div class="m5-loaded-pills" aria-label="Loaded models">${pills}</div>`;
+}
+
+function m5RenderGuestBreakdown(breakdown) {
+  if (breakdown === undefined || breakdown === null) {
+    return `<div class="m5-guest m5-guest-empty">
+      <div class="m5-audience-head"><h4>Guest workload (7d)</h4><span>Content-blind aggregate</span></div>
+      <div class="m5-note">Awaiting INFER-771 — guest breakdown is not reported by this gateway yet.</div>
+    </div>`;
+  }
+  const byModel = Array.isArray(breakdown.byModel) ? breakdown.byModel : [];
+  const byOutcome = Array.isArray(breakdown.byOutcome) ? breakdown.byOutcome : [];
+  if (byModel.length === 0 && byOutcome.length === 0) {
+    return `<div class="m5-guest m5-guest-empty">
+      <div class="m5-audience-head"><h4>Guest workload (7d)</h4><span>Content-blind aggregate</span></div>
+      <div class="m5-note">No guest traffic in last 7 days.</div>
+    </div>`;
+  }
+  const outcomePills = byOutcome.map((o) => {
+    const out = String(o.outcome || 'unknown');
+    const isOk = out === 'ok';
+    const isErr = /error|fail|timeout|5\d\d/.test(out);
+    const tone = isOk ? 'is-ok' : (isErr ? 'is-crit' : 'is-warn');
+    const glyph = isOk ? '●' : (isErr ? '■' : '▲');
+    const label = o.errorClass ? `${out} · ${o.errorClass}` : out;
+    return `<span class="m5-guest-pill ${tone}"><span aria-hidden="true">${glyph}</span> ${esc(label)}: ${esc(String(o.requests))}</span>`;
+  }).join('');
+  const modelRows = byModel.map((m) => `<tr>
+      <td class="m5-guest-model">${esc(m.model)}</td>
+      <td class="is-num">${esc(String(m.requests))}</td>
+      <td class="is-num" title="${esc(String(m.totalTokens))} total tokens (${esc(String(m.promptTokens))} prompt / ${esc(String(m.completionTokens))} completion)">${esc(m5FormatCompactInt(m.totalTokens))}</td>
+      <td class="is-num">${esc(m5FormatCompactMs(m.medianTotalMs))} / ${esc(m5FormatCompactMs(m.p95TotalMs))}</td>
+      <td class="is-num">${esc(m5FormatCompactMs(m.medianQueueWaitMs))} / ${esc(m5FormatCompactMs(m.p95QueueWaitMs))}</td>
+    </tr>`).join('');
+  return `<div class="m5-guest">
+    <div class="m5-audience-head"><h4>Guest workload (7d)</h4><span>Content-blind · model totals &amp; latency percentiles</span></div>
+    ${outcomePills ? `<div class="m5-guest-outcomes" aria-label="Guest outcomes">${outcomePills}</div>` : ''}
+    ${modelRows ? `<div class="m5-guest-table-wrap">
+      <table class="m5-guest-table">
+        <thead><tr><th>Model</th><th class="is-num">Reqs</th><th class="is-num">Tokens</th><th class="is-num">Total p50 / p95</th><th class="is-num">Wait p50 / p95</th></tr></thead>
+        <tbody>${modelRows}</tbody>
+      </table>
+    </div>` : ''}
+  </div>`;
+}
+
+function m5RenderCockpitGauges({ usage, hostMemory, residency, models }) {
+  const gpu = m5ResolveGpuMemory(hostMemory, residency);
+  const gpuPct = gpu ? (gpu.used / gpu.total) * 100 : null;
+  const gpuTone = gpuPct == null ? 'idle' : (gpuPct >= 92 ? 'crit' : (gpuPct >= 80 ? 'warn' : 'ok'));
+  const gpuGlyph = gpuTone === 'crit' ? '■' : (gpuTone === 'warn' ? '▲' : (gpuTone === 'ok' ? '●' : '○'));
+  const gpuGauge = m5RenderRetroGauge({
+    label: 'GPU memory',
+    value: gpu ? (gpu.used / (1024 ** 3)).toFixed(1) : '—',
+    unit: gpu ? 'GiB' : '',
+    pct: gpuPct,
+    tone: gpuTone,
+    glyph: gpuGlyph,
+    sub: gpu ? `of ${(gpu.total / (1024 ** 3)).toFixed(1)} GiB · ${Math.round(gpuPct)}%` : 'no telemetry',
+  });
+
+  const utilPct = Math.min(100, (usage.last24Hours.requestTimeMs / M5_DAY_MS) * 100);
+  const utilTone = utilPct >= 95 ? 'crit' : (utilPct >= 75 ? 'warn' : 'info');
+  const utilGlyph = utilTone === 'crit' ? '■' : (utilTone === 'warn' ? '▲' : '●');
+  const utilGauge = m5RenderRetroGauge({
+    label: '24h GPU util',
+    value: utilPct >= 10 ? utilPct.toFixed(0) : utilPct.toFixed(1),
+    unit: '%',
+    pct: utilPct,
+    tone: utilTone,
+    glyph: utilGlyph,
+    sub: `${m5Duration(usage.last24Hours.requestTimeMs)} req time`,
+  });
+
+  const perf = m5ExtractPerf24h(usage);
+  const cachePct = perf ? perf.prefixCacheHitRatePct : null;
+  const cacheTone = cachePct == null ? 'idle' : (cachePct >= 50 ? 'ok' : (cachePct >= 20 ? 'warn' : 'info'));
+  const cacheGlyph = cachePct == null ? '○' : (cacheTone === 'ok' ? '●' : '▲');
+  const cacheGauge = m5RenderRetroGauge({
+    label: 'Prefix cache',
+    value: cachePct != null ? (cachePct >= 10 ? cachePct.toFixed(0) : cachePct.toFixed(1)) : '—',
+    unit: cachePct != null ? '%' : '',
+    pct: cachePct,
+    tone: cacheTone,
+    glyph: cacheGlyph,
+    sub: cachePct != null ? 'trailing 24h hit rate' : 'awaiting INFER-772',
+  });
+
+  const tps = perf ? perf.decodeTokPerSec : null;
+  const tpsPct = tps != null ? Math.min(100, (tps / M5_DECODE_REF_TPS) * 100) : null;
+  const decodeGauge = m5RenderRetroGauge({
+    label: 'Decode speed',
+    value: tps != null ? (tps >= 100 ? tps.toFixed(0) : tps.toFixed(1)) : '—',
+    unit: tps != null ? 'tok/s' : '',
+    pct: tpsPct,
+    tone: tps != null ? 'warn' : 'idle',
+    glyph: tps != null ? '●' : '○',
+    sub: tps != null ? 'trailing 24h' : 'awaiting INFER-772',
+  });
+
+  const okPct = perf ? perf.okRatePct : null;
+  const okTone = okPct == null ? 'idle' : (okPct >= 98 ? 'ok' : (okPct >= 90 ? 'warn' : 'crit'));
+  const okGlyph = okPct == null ? '○' : (okTone === 'crit' ? '■' : (okTone === 'warn' ? '▲' : '●'));
+  const okSub = okPct == null
+    ? 'awaiting INFER-772'
+    : (perf.okCount != null && perf.errorCount != null
+      ? `${perf.okCount} ok · ${perf.errorCount} err`
+      : 'trailing 24h');
+  const okGauge = m5RenderRetroGauge({
+    label: 'OK rate',
+    value: okPct != null ? (Number.isInteger(okPct) || okPct >= 99.5 ? okPct.toFixed(0) : okPct.toFixed(1)) : '—',
+    unit: okPct != null ? '%' : '',
+    pct: okPct,
+    tone: okTone,
+    glyph: okGlyph,
+    sub: okSub,
+  });
+
+  const loadedPills = m5RenderLoadedPills(residency, models);
+  return `<div class="m5-cockpit-strip">
+    <div class="m5-gauges">${gpuGauge}${utilGauge}${cacheGauge}${decodeGauge}${okGauge}</div>
+    ${loadedPills}
+  </div>`;
+}
+
+function m5OverviewCard({ health, usage, error, hostMemory = null, residency = null, models = null }) {
   const online = health && health.ok === true;
   const healthLabel = online ? 'Online' : 'Unavailable';
   const healthDetail = online ? 'Ready for inference' : 'The live health check did not answer';
@@ -405,6 +769,7 @@ function m5OverviewCard({ health, usage, error }) {
     const total = direct.requests + delegated.requests;
     const directShare = total > 0 ? Math.round((direct.requests / total) * 100) : 0;
     const delegatedShare = total > 0 ? 100 - directShare : 0;
+    const segShare = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
     const surfaceItem = (label, group, share, detail) => `<div class="m5-audience-item">
         <span>${esc(label)}</span><strong>${esc(String(group.requests))} request${group.requests === 1 ? '' : 's'}${total > 0 ? ` (${share}%)` : ''}</strong>
         <small>${group.requestTimeMs > 0 ? `${esc(m5Duration(group.requestTimeMs))} request time` : 'No request time'}${detail ? ` · ${esc(detail)}` : ''}</small>
@@ -417,9 +782,17 @@ function m5OverviewCard({ health, usage, error }) {
       : '';
     return `<div class="m5-surface-window">
         <div class="m5-surface-window-head"><span>${esc(title)}</span><span>${total === 0 ? 'No requests' : `${esc(String(total))} request${total === 1 ? '' : 's'}`}</span></div>
-        <div class="m5-audience-track" role="img" aria-label="${esc(title)}: direct inference ${directShare}%, harness delegation ${delegatedShare}%">
-          <span class="is-direct" style="width:${directShare}%"></span>
-          <span class="is-delegated" style="width:${delegatedShare}%"></span>
+        <div class="m5-audience-track m5-surface-track" role="img" aria-label="${esc(title)}: direct inference ${directShare}%, harness delegation ${delegatedShare}%">
+          <span class="is-harness" style="width:${segShare(split.harness.requests)}%" title="harness: ${split.harness.requests}"></span>
+          <span class="is-delegate" style="width:${segShare(split.delegate.requests)}%" title="delegate: ${split.delegate.requests}"></span>
+          <span class="is-mcp" style="width:${segShare(split.mcp.requests)}%" title="mcp: ${split.mcp.requests}"></span>
+          <span class="is-api" style="width:${segShare(split.directApi.requests)}%" title="directApi: ${split.directApi.requests}"></span>
+        </div>
+        <div class="m5-surface-legend">
+          <span><i class="is-harness" aria-hidden="true"></i>harness ${split.harness.requests}</span>
+          <span><i class="is-delegate" aria-hidden="true"></i>delegate ${split.delegate.requests}</span>
+          <span><i class="is-mcp" aria-hidden="true"></i>mcp ${split.mcp.requests}</span>
+          <span><i class="is-api" aria-hidden="true"></i>directApi ${split.directApi.requests}</span>
         </div>
         <div class="m5-audience-items">
           ${surfaceItem('Direct inference', direct, directShare, directDetail)}
@@ -436,6 +809,7 @@ function m5OverviewCard({ health, usage, error }) {
       <div class="m5-surface-grid">${surfaceWindows.join('')}</div>
     </div>`
     : '';
+  const guestSection = m5RenderGuestBreakdown(usage.last7DaysGuestBreakdown);
   const days = [...usage.daily].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 7);
   const maxRequests = Math.max(1, ...days.map((day) => day.requests));
   const rows = days.map((day) => {
@@ -453,6 +827,7 @@ function m5OverviewCard({ health, usage, error }) {
       <div><h3>M5 right now</h3><div class="m5-live-state"><span class="m5-live-dot ${online ? 'is-online' : 'is-offline'}"></span>${healthLabel}</div><div class="m5-live-detail">${healthDetail}</div></div>
       <div class="m5-now">${esc(active)}</div>
     </div>
+    ${m5RenderCockpitGauges({ usage, hostMemory, residency, models })}
     <div class="m5-essentials">
       <div><div class="m5-essential-value">${esc(String(usage.last24Hours.requests))}</div><div class="m5-essential-label">Requests · last 24 hours</div></div>
       <div><div class="m5-essential-value">${esc(m5Duration(usage.last24Hours.requestTimeMs))}</div><div class="m5-essential-label">M5 request time · last 24 hours</div></div>
@@ -472,6 +847,7 @@ function m5OverviewCard({ health, usage, error }) {
       </div>
     </div>
     ${surfaceSection}
+    ${guestSection}
     <div class="m5-activity"><div class="m5-activity-head"><h4>Last 7 days</h4><span>Requests · request time</span></div>${rows}</div>
     <div class="m5-usage-foot">Admitted inference requests recorded by the gateway · request time is wall-clock, not GPU load · newest day first</div>`;
 }
