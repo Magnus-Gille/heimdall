@@ -490,6 +490,8 @@ async function fetchQueue(
           const counted = p && nonNegativeNumber(p.done) !== null && nonNegativeNumber(p.total) !== null;
           return {
             source: i.source, state: i.state, name: text(i.name), waitsFor: text(i.waitsFor),
+            // INFER-805: the owner's project, null when none was stated; undefined from an older gateway.
+            client: i.client === undefined ? undefined : text(i.client),
             queuedAt: time(i.queuedAt), startedAt: time(i.startedAt), endsBy: time(i.endsBy),
             progress: counted ? { done: p.done, total: p.total } : null,
           };
