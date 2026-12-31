@@ -1041,6 +1041,19 @@ async function run() {
     console.warn(`  Workflow watch check failed: ${err.message}`);
   }
 
+  // Daily Post-Quantum & Cryptography readiness audit (HEIM-140 / GRIM-285).
+  // Gated to once per 24h via its persisted snapshot; only transitions log
+  // events, red raises critical alerts, yellow raises quiet warnings.
+  try {
+    const { runPqcAudit } = require('./pqc-audit');
+    const pqc = runPqcAudit(db);
+    if (pqc.ran) {
+      console.log(`  PQC audit: ${pqc.status} (green=${pqc.summary.green}, yellow=${pqc.summary.yellow}, red=${pqc.summary.red}, changes=${pqc.changes.length})`);
+    }
+  } catch (err) {
+    console.warn(`  PQC audit failed: ${err.message}`);
+  }
+
   db.close();
   console.log(`[${new Date().toISOString()}] Collection cycle complete`);
 }

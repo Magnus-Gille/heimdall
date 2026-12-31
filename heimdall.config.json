@@ -193,5 +193,27 @@
       "max_age_hours": 36,
       "severity": "critical"
     }
-  ]
+  ],
+  "pqc_audit": {
+    "enabled": true,
+    "cadence_hours": 24,
+    "cert_expiry_warn_days": 30,
+    "cert_expiry_crit_days": 14,
+    "software_floors": {
+      "tailscale": "1.106.4",
+      "cloudflared": "2026.10.0",
+      "openssh_pq_kex": "9.9",
+      "openssh_mldsa": "10.6",
+      "openssl": "3.5.0"
+    },
+    "endpoints": [
+      { "id": "gille-ai", "hostname": "gille.ai", "port": 443 },
+      { "id": "www-gille-ai", "hostname": "www.gille.ai", "port": 443 },
+      { "id": "munin-memory-gille-ai", "hostname": "munin-memory.gille.ai", "port": 443 },
+      { "id": "heimdall-gille-ai", "hostname": "heimdall.gille.ai", "port": 443 },
+      { "id": "inference-gille-ai", "hostname": "inference.gille.ai", "port": 443 },
+      { "id": "tickets-gille-ai", "hostname": "tickets.gille.ai", "port": 443 },
+      { "id": "mimir-gille-ai", "hostname": "mimir.gille.ai", "port": 443 }
+    ]
+  }
 }
