@@ -73,6 +73,107 @@ const GUEST_BREAKDOWN_MAX_ROWS = 50;
 const GUEST_MODEL_MAX_LEN = 120;
 const GUEST_OUTCOME_MAX_LEN = 64;
 const GUEST_ERROR_CLASS_MAX_LEN = 80;
+const LIVE_ACTIVITY_MAX_ROWS = 50;
+const LIVE_CLIENT_MAX_LEN = 80;
+const LIVE_MODEL_MAX_LEN = 120;
+const LIVE_ROUTE_MAX_LEN = 80;
+const CLIENT_BREAKDOWN_MAX_ROWS = 20;
+
+function stripControlChars(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) {
+      out += str[i];
+    }
+  }
+  return out.trim();
+}
+
+function parseSanitizedOptionalText(value, maxLen) {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== 'string' || value.length > maxLen) return { ok: false, value: null };
+  const cleaned = stripControlChars(value);
+  return { ok: true, value: cleaned || null };
+}
+
+/**
+ * Validate and sanitize INFER-780 live GPU activity & queue slots.
+ * Privacy invariant: for tier === "guest", client is ALWAYS forced to null
+ * even if a malformed upstream sends a string or value.
+ */
+function parseLiveActivity(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (!isPlainObject(raw)) return { ok: false, value: null };
+  if (
+    !Array.isArray(raw.active) || raw.active.length > LIVE_ACTIVITY_MAX_ROWS
+    || !Array.isArray(raw.waiting) || raw.waiting.length > LIVE_ACTIVITY_MAX_ROWS
+  ) return { ok: false, value: null };
+
+  const parseEntries = (list, msField) => {
+    const out = [];
+    for (const row of list) {
+      if (!isPlainObject(row)) return null;
+      if (row.tier !== 'owner' && row.tier !== 'guest') return null;
+      let client = null;
+      if (row.tier === 'owner') {
+        const parsedClient = parseSanitizedOptionalText(row.client, LIVE_CLIENT_MAX_LEN);
+        if (!parsedClient.ok) return null;
+        client = parsedClient.value;
+      }
+      const model = parseSanitizedOptionalText(row.model, LIVE_MODEL_MAX_LEN);
+      if (!model.ok) return null;
+      if (typeof row.route !== 'string' || row.route.length === 0 || row.route.length > LIVE_ROUTE_MAX_LEN) {
+        return null;
+      }
+      const route = stripControlChars(row.route);
+      if (!route) return null;
+      const ms = nonNegativeNumber(row[msField]);
+      if (ms === null) return null;
+      out.push({
+        tier: row.tier,
+        client,
+        model: model.value,
+        route,
+        [msField]: ms,
+      });
+    }
+    return out;
+  };
+
+  const active = parseEntries(raw.active, 'elapsedMs');
+  const waiting = parseEntries(raw.waiting, 'waitMs');
+  if (!active || !waiting) return { ok: false, value: null };
+  return { ok: true, value: { active, waiting } };
+}
+
+/**
+ * Validate and sanitize INFER-780 owner-only trailing-24h client breakdown.
+ * Unexpected keys are stripped so only aggregate counters survive.
+ */
+function parseClientBreakdown(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (!Array.isArray(raw) || raw.length > CLIENT_BREAKDOWN_MAX_ROWS) {
+    return { ok: false, value: null };
+  }
+  const rows = [];
+  for (const row of raw) {
+    if (!isPlainObject(row)) return { ok: false, value: null };
+    if (typeof row.client !== 'string' || row.client.length === 0 || row.client.length > LIVE_CLIENT_MAX_LEN) {
+      return { ok: false, value: null };
+    }
+    const client = stripControlChars(row.client);
+    if (!client) return { ok: false, value: null };
+    const requests = nonNegativeSafeInt(row.requests);
+    const totalTokens = nonNegativeSafeInt(row.totalTokens);
+    const activeMs = nonNegativeNumber(row.activeMs);
+    if (requests === null || totalTokens === null || activeMs === null) {
+      return { ok: false, value: null };
+    }
+    rows.push({ client, requests, totalTokens, activeMs });
+  }
+  return { ok: true, value: rows };
+}
 
 /**
  * Validate and strip INFER-771 content-blind guest breakdown.
@@ -165,7 +266,14 @@ function parsePerformance24h(body) {
   );
   const decodeTokPerSec = firstFromSources(
     sources,
-    ['decodeTokPerSec', 'decodeTokensPerSec', 'medianDecodeTokPerSec', 'meanDecodeTokPerSec'],
+    [
+      'decodeTokPerSec',
+      'decodeTokPerSecMedian',
+      'decodeTokPerSecMean',
+      'decodeTokensPerSec',
+      'medianDecodeTokPerSec',
+      'meanDecodeTokPerSec',
+    ],
     (v) => positiveFiniteNumber(v),
   );
   const okRatePct = firstFromSources(
@@ -276,7 +384,9 @@ async function fetchOperations(
     const surface24 = parseSurfaceSplit(body.last24HoursBySurface, last24);
     const surface7 = parseSurfaceSplit(body.last7DaysBySurface, last7);
     const guestBreakdown = parseGuestBreakdown(body.last7DaysGuestBreakdown);
-    if (!surface24.ok || !surface7.ok || !guestBreakdown.ok) {
+    const liveActivity = parseLiveActivity(body.liveActivity);
+    const clientBreakdown = parseClientBreakdown(body.last24HoursByClient);
+    if (!surface24.ok || !surface7.ok || !guestBreakdown.ok || !liveActivity.ok || !clientBreakdown.ok) {
       return { error: 'usage response malformed' };
     }
     const last24HoursPerformance = parsePerformance24h(body);
@@ -306,6 +416,8 @@ async function fetchOperations(
         last7Days: { requests: last7.requests, requestTimeMs: last7.requestTimeMs },
         last7DaysBySurface: surface7.value,
         last7DaysGuestBreakdown: guestBreakdown.value,
+        liveActivity: liveActivity.value,
+        last24HoursByClient: clientBreakdown.value,
         daily: normalizedDays,
       },
     };
