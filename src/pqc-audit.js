@@ -20,7 +20,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const {
   createAlert,
   resolveAlert,
@@ -451,13 +451,20 @@ function probeSoftwareFloors(config, deps = {}) {
     });
   }
 
-  // 2. OpenSSH (`ssh -V` writes to stderr, so capture combined via shell-free helper or catch stderr)
+  // 2. OpenSSH (`ssh -V` exits 0 while writing version info to stderr)
   try {
     let out = '';
-    try {
-      out = exec('ssh', ['-V'], { encoding: 'utf8', timeout: EXEC_TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (e) {
-      out = `${e.stdout || ''}\n${e.stderr || ''}`;
+    if (deps.spawnSync || !deps.execFileSync) {
+      const sp = deps.spawnSync || spawnSync;
+      const res = sp('ssh', ['-V'], { encoding: 'utf8', timeout: EXEC_TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe'] });
+      if (res.error) throw res.error;
+      out = `${res.stdout || ''}\n${res.stderr || ''}`;
+    } else {
+      try {
+        out = exec('ssh', ['-V'], { encoding: 'utf8', timeout: EXEC_TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe'] });
+      } catch (e) {
+        out = `${e.stdout || ''}\n${e.stderr || ''}`;
+      }
     }
     const ver = (out.match(/OpenSSH_(\d+\.\d+(?:p\d+)?)/i) || [])[1] || null;
     const pqOk = ver ? (compareVersions(ver, floors.openssh_pq_kex) ?? -1) >= 0 : false;

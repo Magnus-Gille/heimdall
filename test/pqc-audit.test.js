@@ -116,6 +116,15 @@ describe('pqc-audit', () => {
     assert.equal(sw.find((f) => f.id === 'software:cloudflared').severity, 'yellow');
     assert.equal(sw.find((f) => f.id === 'software:openssh').severity, 'yellow');
     assert.equal(sw.find((f) => f.id === 'software:openssl').severity, 'green');
+
+    // Regression: `ssh -V` writes to stderr with exit code 0
+    const swStderr = probeSoftwareFloors(makeConfig(), {
+      execFileSync: swExec,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: 'OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.10\n' }),
+    });
+    const sshFinding = swStderr.find((f) => f.id === 'software:openssh');
+    assert.equal(sshFinding.severity, 'yellow');
+    assert.equal(sshFinding.version, '10.0p2');
   });
 
   it('evaluates local SSH PQ KEX and host key types without reading private keys', () => {
