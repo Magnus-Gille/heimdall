@@ -1054,6 +1054,42 @@ async function testFetchOperationsPerformance24h() {
     errorCount: null,
   });
 
+  // Live INFER-772 field names: decodeTokPerSecMedian (preferred) and decodeTokPerSecMean (fallback)
+  const medianLive = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last24HoursPerformance: {
+        prefixCacheHitRatePct: 52.3,
+        decodeTokPerSecMedian: 108.4,
+        decodeTokPerSecMean: 99.1,
+        okRatePct: 98.5,
+      },
+    }) }),
+  });
+  assert.deepStrictEqual(medianLive.summary.last24HoursPerformance, {
+    prefixCacheHitRatePct: 52.3,
+    decodeTokPerSec: 108.4,
+    okRatePct: 98.5,
+    okCount: null,
+    errorCount: null,
+  });
+
+  const meanFallback = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      last24HoursPerformance: {
+        decodeTokPerSecMean: 76.2,
+      },
+    }) }),
+  });
+  assert.deepStrictEqual(meanFallback.summary.last24HoursPerformance, {
+    prefixCacheHitRatePct: null,
+    decodeTokPerSec: 76.2,
+    okRatePct: null,
+    okCount: null,
+    errorCount: null,
+  });
+
   // Invalid values safely ignored -> null
   const invalid = await fetchOperations('http://m5.test', 'k', {
     _fetch: async () => ({ ok: true, json: async () => ({
@@ -1063,6 +1099,159 @@ async function testFetchOperationsPerformance24h() {
   });
   assert.strictEqual(invalid.summary.last24HoursPerformance, null);
   console.log('  PASS: fetchOperations parses optional INFER-772 trailing-24h performance fields');
+}
+
+async function testFetchOperationsLiveActivityAndClients() {
+  const baseValid = {
+    generatedAt: '2026-12-31T11:00:00.000Z', activeRequests: 2, lastUsedAt: null,
+    last24Hours: { requests: 10, requestTimeMs: 60000 },
+    last24HoursByTier: {
+      owner: { requests: 8, requestTimeMs: 50000 },
+      guest: { requests: 2, requestTimeMs: 10000 },
+      other: { requests: 0, requestTimeMs: 0 },
+    },
+    last7Days: { requests: 20, requestTimeMs: 120000 },
+    daily: [],
+  };
+
+  // Absent -> null (backward compatibility with older gateways)
+  const absent = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => baseValid }),
+  });
+  assert.strictEqual(absent.summary.liveActivity, null);
+  assert.strictEqual(absent.summary.last24HoursByClient, null);
+
+  // Valid payload: sanitizes control chars, forces guest client to null, strips extra keys
+  const valid = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      liveActivity: {
+        secret: 'strip-me',
+        active: [
+          {
+            tier: 'owner',
+            client: 'gille-inference\x00\n',
+            model: 'thinkingless\x07',
+            route: '/v1/chat/completions',
+            elapsedMs: 14200,
+            prompt: 'strip-prompt',
+          },
+          {
+            tier: 'guest',
+            client: 'SECRET-GUEST-ALIAS',
+            model: 'thinkingless',
+            route: '/v1/chat/completions',
+            elapsedMs: 9000,
+            keyId: 'strip-key',
+          },
+          {
+            tier: 'owner',
+            client: '\x01\x02',
+            model: null,
+            route: '/v1/embeddings',
+            elapsedMs: 0,
+          },
+        ],
+        waiting: [
+          {
+            tier: 'owner',
+            client: 'mariefred-lidar',
+            model: 'qwen4-35b-a3b',
+            route: '/v1/chat/completions',
+            waitMs: 3200,
+          },
+          {
+            tier: 'guest',
+            client: 'ANOTHER-GUEST-NAME',
+            model: null,
+            route: '/v1/chat/completions',
+            waitMs: 5100,
+          },
+        ],
+      },
+      last24HoursByClient: [
+        { client: 'gille-inference\n', requests: 120, totalTokens: 1200000, activeMs: 8040000, extra: 'drop' },
+        { client: 'other', requests: 5, totalTokens: 4200, activeMs: 45000 },
+      ],
+    }) }),
+  });
+
+  assert.deepStrictEqual(valid.summary.liveActivity, {
+    active: [
+      { tier: 'owner', client: 'gille-inference', model: 'thinkingless', route: '/v1/chat/completions', elapsedMs: 14200 },
+      { tier: 'guest', client: null, model: 'thinkingless', route: '/v1/chat/completions', elapsedMs: 9000 },
+      { tier: 'owner', client: null, model: null, route: '/v1/embeddings', elapsedMs: 0 },
+    ],
+    waiting: [
+      { tier: 'owner', client: 'mariefred-lidar', model: 'qwen4-35b-a3b', route: '/v1/chat/completions', waitMs: 3200 },
+      { tier: 'guest', client: null, model: null, route: '/v1/chat/completions', waitMs: 5100 },
+    ],
+  });
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.liveActivity, 'secret'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.liveActivity.active[0], 'prompt'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.liveActivity.active[1], 'keyId'), false);
+  assert.deepStrictEqual(valid.summary.last24HoursByClient, [
+    { client: 'gille-inference', requests: 120, totalTokens: 1200000, activeMs: 8040000 },
+    { client: 'other', requests: 5, totalTokens: 4200, activeMs: 45000 },
+  ]);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(valid.summary.last24HoursByClient[0], 'extra'), false);
+
+  // Empty arrays are valid
+  const empty = await fetchOperations('http://m5.test', 'k', {
+    _fetch: async () => ({ ok: true, json: async () => ({
+      ...baseValid,
+      liveActivity: { active: [], waiting: [] },
+      last24HoursByClient: [],
+    }) }),
+  });
+  assert.deepStrictEqual(empty.summary.liveActivity, { active: [], waiting: [] });
+  assert.deepStrictEqual(empty.summary.last24HoursByClient, []);
+
+  // Malformed liveActivity rejected
+  const tooManyActive = Array.from({ length: 51 }, () => ({
+    tier: 'owner', client: 'c', model: null, route: '/r', elapsedMs: 1,
+  }));
+  const badLive = [
+    'nope',
+    { active: 'bad', waiting: [] },
+    { active: tooManyActive, waiting: [] },
+    { active: [{ tier: 'other', client: null, model: null, route: '/r', elapsedMs: 1 }], waiting: [] },
+    { active: [{ tier: 'owner', client: 'x'.repeat(81), model: null, route: '/r', elapsedMs: 1 }], waiting: [] },
+    { active: [{ tier: 'owner', client: 'a', model: 'x'.repeat(121), route: '/r', elapsedMs: 1 }], waiting: [] },
+    { active: [{ tier: 'owner', client: 'a', model: null, route: '', elapsedMs: 1 }], waiting: [] },
+    { active: [{ tier: 'owner', client: 'a', model: null, route: '\x00\x01', elapsedMs: 1 }], waiting: [] },
+    { active: [{ tier: 'owner', client: 'a', model: null, route: '/r', elapsedMs: -1 }], waiting: [] },
+    { active: [], waiting: [{ tier: 'owner', client: 'a', model: null, route: '/r', waitMs: -5 }] },
+  ];
+  for (const liveActivity of badLive) {
+    const r = await fetchOperations('http://m5.test', 'k', {
+      _fetch: async () => ({ ok: true, json: async () => ({ ...baseValid, liveActivity }) }),
+    });
+    assert.strictEqual(r.error, 'usage response malformed');
+  }
+
+  // Malformed last24HoursByClient rejected
+  const tooManyClients = Array.from({ length: 21 }, (_, i) => ({
+    client: `p-${i}`, requests: 1, totalTokens: 1, activeMs: 1,
+  }));
+  const badClients = [
+    'nope',
+    tooManyClients,
+    [{ client: '', requests: 1, totalTokens: 1, activeMs: 1 }],
+    [{ client: '\x07', requests: 1, totalTokens: 1, activeMs: 1 }],
+    [{ client: 'x'.repeat(81), requests: 1, totalTokens: 1, activeMs: 1 }],
+    [{ client: 'a', requests: 1.5, totalTokens: 1, activeMs: 1 }],
+    [{ client: 'a', requests: 1, totalTokens: -1, activeMs: 1 }],
+    [{ client: 'a', requests: 1, totalTokens: 1, activeMs: -10 }],
+  ];
+  for (const last24HoursByClient of badClients) {
+    const r = await fetchOperations('http://m5.test', 'k', {
+      _fetch: async () => ({ ok: true, json: async () => ({ ...baseValid, last24HoursByClient }) }),
+    });
+    assert.strictEqual(r.error, 'usage response malformed');
+  }
+
+  console.log('  PASS: fetchOperations validates INFER-780 liveActivity (guest privacy forced) and last24HoursByClient');
 }
 
 async function testFetchQueueModelCalls() {
@@ -1151,6 +1340,7 @@ async function main() {
   await testFetchOperationsRejectsMalformed();
   await testFetchOperationsGuestBreakdown();
   await testFetchOperationsPerformance24h();
+  await testFetchOperationsLiveActivityAndClients();
   await testFetchQueueModelCalls();
   await testFetchHealthContract();
   await testFetchResidencyValidPayload();

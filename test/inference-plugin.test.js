@@ -617,6 +617,119 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('503'));
   });
 
+  it('overview: renders live projects & queue prominently between gauges and 24h totals, with guest anonymity', async () => {
+    const m5 = fakeM5({
+      fetchHealth: async () => ({ ok: true }),
+      fetchResidency: async () => ({ error: 'off' }),
+      fetchModels: async () => ({ error: 'off' }),
+      fetchOperations: async () => ({ summary: {
+        generatedAt: '2026-12-31T11:00:00.000Z', activeRequests: 3,
+        lastUsedAt: '2026-12-31T11:00:00.000Z',
+        last24Hours: { requests: 125, requestTimeMs: 8_085_000 },
+        last24HoursByTier: {
+          owner: { requests: 120, requestTimeMs: 7_500_000 },
+          guest: { requests: 5, requestTimeMs: 585_000 },
+          other: { requests: 0, requestTimeMs: 0 },
+        },
+        liveActivity: {
+          active: [
+            { tier: 'owner', client: 'gille-inference', model: 'thinkingless', route: '/v1/chat/completions', elapsedMs: 14_000 },
+            { tier: 'owner', client: 'munin-memory', model: 'thinkingless', route: '/v1/chat/completions', elapsedMs: 4_000 },
+            { tier: 'guest', client: 'MUST-NOT-LEAK', model: 'thinkingless', route: '/v1/chat/completions', elapsedMs: 9_000 },
+            { tier: 'owner', client: null, model: 'qwen4-35b-a3b', route: '/v1/chat/completions', elapsedMs: 72_000 },
+          ],
+          waiting: [
+            { tier: 'owner', client: 'mariefred-lidar', model: null, route: '/v1/chat/completions', waitMs: 3_000 },
+            { tier: 'guest', client: 'HIDDEN-GUEST', model: 'thinkingless', route: '/v1/chat/completions', waitMs: 5_000 },
+          ],
+        },
+        last24HoursByClient: [
+          { client: 'gille-inference', requests: 100, totalTokens: 1_200_000, activeMs: 8_040_000 },
+          { client: 'munin-memory', requests: 1, totalTokens: 850, activeMs: 45_000 },
+        ],
+        last7Days: { requests: 200, requestTimeMs: 10_000_000 },
+        daily: [{ date: '2026-12-31', requests: 125, requestTimeMs: 8_085_000 }],
+      } }),
+    });
+    const html = await renderPanel(panel('overview'), { m5, descriptor: DESCRIPTOR });
+    const gaugesIdx = html.indexOf('m5-cockpit-strip');
+    const liveIdx = html.indexOf('Live projects &amp; queue');
+    const totalsIdx = html.indexOf('m5-essentials');
+    const activityIdx = html.indexOf('Last 7 days');
+    assert.ok(gaugesIdx > -1 && liveIdx > gaugesIdx, 'live projects block renders after circular gauges');
+    assert.ok(totalsIdx > liveIdx && activityIdx > totalsIdx, 'live projects block renders before 24h totals and daily bars');
+
+    assert.ok(html.includes('ON GPU NOW'));
+    assert.ok(html.includes('gille-inference') && html.includes('thinkingless') && html.includes('14s'));
+    assert.ok(html.includes('munin-memory') && html.includes('4s'));
+    assert.ok(html.includes('<strong>guest</strong>') && html.includes('9s'));
+    assert.ok(html.includes('<strong>owner</strong>') && html.includes('1m 12s'));
+    assert.ok(!html.includes('MUST-NOT-LEAK'), 'guest alias must never render');
+    assert.ok(!html.includes('HIDDEN-GUEST'), 'waiting guest alias must never render');
+
+    assert.ok(html.includes('IN QUEUE'));
+    assert.ok(html.includes('mariefred-lidar') && html.includes('waiting 3s'));
+    assert.ok(html.includes('waiting 5s'));
+
+    assert.ok(html.includes('Projects · Last 24h'));
+    assert.ok(html.includes('100 reqs') && html.includes('2h 14m') && html.includes('1.2M tok'));
+    assert.ok(html.includes('1 req') && html.includes('45s') && html.includes('850 tok'));
+    assert.ok(html.includes('width:99%'), 'share bar reflects request share');
+  });
+
+  it('overview: handles liveActivity idle, absent fallback, empty/absent client breakdown, and escapes XSS', async () => {
+    const base = {
+      generatedAt: '2026-12-31T11:00:00.000Z', activeRequests: 0, lastUsedAt: null,
+      last24Hours: { requests: 0, requestTimeMs: 0 },
+      last24HoursByTier: {
+        owner: { requests: 0, requestTimeMs: 0 },
+        guest: { requests: 0, requestTimeMs: 0 },
+        other: { requests: 0, requestTimeMs: 0 },
+      },
+      last7Days: { requests: 0, requestTimeMs: 0 },
+      daily: [],
+    };
+    const renderWith = (summary) => renderPanel(panel('overview'), {
+      m5: fakeM5({
+        fetchHealth: async () => ({ ok: true }),
+        fetchResidency: async () => ({ error: 'off' }),
+        fetchModels: async () => ({ error: 'off' }),
+        fetchOperations: async () => ({ summary }),
+      }),
+      descriptor: DESCRIPTOR,
+    });
+
+    const idleLive = await renderWith({ ...base, liveActivity: { active: [], waiting: [] }, last24HoursByClient: [] });
+    assert.ok(idleLive.includes('Idle — no active GPU calls'));
+    assert.ok(idleLive.includes('0 waiting'));
+    assert.ok(idleLive.includes('No attributed owner project requests in last 24h'));
+
+    const fallbackBusy = await renderWith({ ...base, activeRequests: 2, liveActivity: null, last24HoursByClient: null });
+    assert.ok(fallbackBusy.includes('2 active model calls on GPU'));
+    assert.ok(fallbackBusy.includes('0 waiting'));
+    assert.ok(fallbackBusy.includes('Awaiting INFER-780'));
+
+    const fallbackIdle = await renderWith({ ...base, activeRequests: 0, liveActivity: null, last24HoursByClient: null });
+    assert.ok(fallbackIdle.includes('Idle now'));
+
+    const xssHtml = await renderWith({
+      ...base,
+      liveActivity: {
+        active: [{ tier: 'owner', client: '<script>x()</script>', model: '<img src=x>', route: '/r', elapsedMs: 1000 }],
+        waiting: [{ tier: 'owner', client: '<b>wait</b>', model: '<svg onload=1>', route: '/r', waitMs: 2000 }],
+      },
+      last24HoursByClient: [{ client: '<script>c()</script>', requests: 1, totalTokens: 10, activeMs: 1000 }],
+    });
+    assert.ok(!xssHtml.includes('<script>x()</script>'));
+    assert.ok(xssHtml.includes('&lt;script&gt;x()&lt;/script&gt;'));
+    assert.ok(!xssHtml.includes('<img src=x>'));
+    assert.ok(xssHtml.includes('&lt;img src=x&gt;'));
+    assert.ok(!xssHtml.includes('<svg onload=1>'));
+    assert.ok(xssHtml.includes('&lt;svg onload=1&gt;'));
+    assert.ok(!xssHtml.includes('<script>c()</script>'));
+    assert.ok(xssHtml.includes('&lt;script&gt;c()&lt;/script&gt;'));
+  });
+
   it('overview: renders 5 retro circular gauges with fleet GPU push, INFER-772 metrics, and loaded-model pills', async () => {
     const now = Date.parse('2026-12-30T12:00:00.000Z');
     const row = {
@@ -698,6 +811,19 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('5h 38m req time'));
     assert.ok(html.includes('68') && html.includes('Prefix cache'));
     assert.ok(html.includes('94.5') && html.includes('tok/s'));
+    assert.ok(html.includes('m5-gauge-tick is-major'), 'gauge renders major graduated scale ticks');
+    assert.ok((html.match(/class="m5-gauge-tick[ "]/g) || []).length === 5 * 25, 'each gauge renders 25 graduated ticks (0..24)');
+    assert.ok(html.includes('m5-gauge-seg-gap'), 'gauge renders LED segment gaps');
+    assert.ok(html.includes('m5-gauge-pointer is-ok'), 'gauge renders bright indicator pointer');
+    assert.ok(html.includes('m5-gauge-scale-label'), 'gauge renders scale min/max micro-labels');
+    assert.ok(html.includes('stroke-dasharray="85.87 257.61"'), '50% GPU gauge arc SVG dasharray matches half of 240deg sweep');
+
+    const fs = require('fs');
+    const path = require('path');
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'inference.css'), 'utf8');
+    const arcRule = css.match(/\.m5-gauge-arc\s*\{[^}]*\}/);
+    assert.ok(arcRule, '.m5-gauge-arc CSS rule exists');
+    assert.ok(!/stroke-dasharray\s*:\s*0\b/.test(arcRule[0]), '.m5-gauge-arc CSS must not hardcode stroke-dasharray: 0');
     assert.ok(html.includes('99') && html.includes('99 ok · 1 err'));
     assert.ok(html.includes('m5-loaded-pill is-active') && html.includes('Qwen4 35B') && html.includes('active (2)'));
     assert.ok(html.includes('m5-loaded-pill is-embed') && html.includes('EmbeddingGemma 2') && html.includes('embed'));
@@ -738,6 +864,33 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(html.includes('25.0') && html.includes('of 100.0 GiB · 25%'), 'uses residency.hostMemory fallback');
     assert.equal((html.match(/class="m5-gauge-sub">awaiting INFER-772</g) || []).length, 3, 'three INFER-772 gauges show graceful awaiting state');
     assert.ok(html.includes('Awaiting INFER-771'));
+  });
+
+  it('overview: lights up DECODE SPEED gauge from live decodeTokPerSecMedian/Mean fields', async () => {
+    const base = {
+      generatedAt: '2026-12-31T12:00:00.000Z', activeRequests: 0, lastUsedAt: null,
+      last24Hours: { requests: 10, requestTimeMs: 60_000 },
+      last24HoursByTier: {
+        owner: { requests: 10, requestTimeMs: 60_000 },
+        guest: { requests: 0, requestTimeMs: 0 },
+        other: { requests: 0, requestTimeMs: 0 },
+      },
+      last7Days: { requests: 10, requestTimeMs: 60_000 },
+      daily: [],
+    };
+    const renderPerf = (perf) => renderPanel(panel('overview'), {
+      m5: fakeM5({
+        fetchHealth: async () => ({ ok: true }),
+        fetchResidency: async () => ({ error: 'off' }),
+        fetchModels: async () => ({ error: 'off' }),
+        fetchOperations: async () => ({ summary: { ...base, last24HoursPerformance: perf } }),
+      }),
+      descriptor: DESCRIPTOR,
+    });
+    const medianHtml = await renderPerf({ decodeTokPerSecMedian: 112.6, decodeTokPerSecMean: 88.2 });
+    assert.ok(medianHtml.includes('113') && medianHtml.includes('tok/s'), 'uses decodeTokPerSecMedian');
+    const meanHtml = await renderPerf({ decodeTokPerSecMean: 74.3 });
+    assert.ok(meanHtml.includes('74.3') && meanHtml.includes('tok/s'), 'falls back to decodeTokPerSecMean');
   });
 
   it('overview: renders empty guest state and escapes XSS in guest breakdown', async () => {
