@@ -972,6 +972,23 @@ describe('inference plugin — minimal operator view', () => {
     assert.ok(!html.includes('private'));
   });
 
+  it('queue: puts the owner project first and says when none was stated (INFER-805)', async () => {
+    const job = { state: 'running', queuedAt: null, startedAt: null, endsBy: null, waitsFor: null, progress: null };
+    const items = [
+      { ...job, source: 'ask', name: null, client: 'munin-memory' },
+      { ...job, source: 'image', name: 'krea', client: '<i>p</i>' },
+      { ...job, source: 'ask', name: null, client: null, state: 'waiting' },
+      { ...job, source: 'image', name: 'guest-model', client: null, state: 'waiting' },
+    ];
+    const html = await renderQueue(200, { ...QUEUE, total: 4, items });
+    assert.ok(html.includes('<div class="m5-pipe-name">munin-memory</div>'));
+    assert.ok(html.includes('&lt;i&gt;p&lt;/i&gt;') && html.includes('<div class="m5-pipe-facts">krea</div>'));
+    assert.strictEqual(html.split('project not stated').length - 1, 1);
+    // A gateway from before INFER-805 sends no client: the card looks as it did.
+    const older = await renderQueue(200, { ...QUEUE, total: 1, items: [{ ...job, source: 'ask', name: null }] });
+    assert.ok(older.includes('<div class="m5-pipe-name">Batch of questions</div>') && !older.includes('not stated'));
+  });
+
   it('queue: an empty list says None, but never when a source could not be read', async () => {
     const empty = { ...QUEUE, items: [], total: 0, blocks: [], planned: [] };
     assert.ok((await renderQueue(200, empty)).includes('>None<'));

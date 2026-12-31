@@ -461,23 +461,30 @@ function m5QueueCard({ queue, error }) {
     ? `<div class="m5-holds-banner" role="status" aria-label="Holds and scheduled windows">${holdItems.map((h) => `<span class="m5-hold-item ${h.tone}"><span aria-hidden="true">${h.glyph}</span> ${esc(h.text)}</span>`).join('')}</div>`
     : '';
 
+  // The project comes first: it is what the owner looks for. The kind of job stays in the card's top row.
+  const title = (item) => item.client || item.name || M5_QUEUE_SOURCE[item.source] || item.source;
+  const origin = (item) => {
+    if (item.client) return item.name ? [item.name] : [];
+    return item.client === null && ['ask', 'delegate'].includes(item.source) ? ['project not stated'] : [];
+  };
+
   const gpuCard = (item) => {
     const kind = M5_QUEUE_SOURCE[item.source] || item.source;
-    const facts = [];
+    const facts = origin(item);
     if (item.progress) facts.push(`${item.progress.done} of ${item.progress.total} done`);
     if (item.startedAt) facts.push(`since ${at(item.startedAt)}`);
     if (item.endsBy) facts.push(`ends by ${at(item.endsBy)}`);
     const hasBar = item.progress && item.progress.total > 0;
     const pct = hasBar ? Math.max(0, Math.min(100, Math.round((item.progress.done / item.progress.total) * 100))) : 0;
     const progressBar = hasBar
-      ? `<div class="m5-pipe-progress" role="progressbar" aria-label="${esc(item.name || kind)} progress" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`
+      ? `<div class="m5-pipe-progress" role="progressbar" aria-label="${esc(title(item))} progress" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`
       : '';
     return `<li class="m5-pipe-card is-running">
       <div class="m5-pipe-card-top">
         <span class="m5-pipe-source">${esc(kind)}</span>
         <span class="m5-pipe-live"><span class="m5-pulse-dot" aria-hidden="true"></span>active</span>
       </div>
-      <div class="m5-pipe-name">${esc(item.name || kind)}</div>
+      <div class="m5-pipe-name">${esc(title(item))}</div>
       ${progressBar}
       ${facts.length ? `<div class="m5-pipe-facts">${esc(facts.join(' · '))}</div>` : ''}
     </li>`;
@@ -485,7 +492,7 @@ function m5QueueCard({ queue, error }) {
 
   const waitCard = (item, idx) => {
     const kind = M5_QUEUE_SOURCE[item.source] || item.source;
-    const facts = [];
+    const facts = origin(item);
     if (item.progress) facts.push(`${item.progress.done} of ${item.progress.total} done`);
     if (item.state === 'unknown') facts.push('state unknown');
     if (item.queuedAt) facts.push(`queued ${at(item.queuedAt)}`);
@@ -497,7 +504,7 @@ function m5QueueCard({ queue, error }) {
         <span class="m5-pipe-source">${esc(kind)}</span>
         ${waitAge ? `<span class="m5-pipe-age">${esc(waitAge)}</span>` : ''}
       </div>
-      <div class="m5-pipe-name">${esc(item.name || kind)}</div>
+      <div class="m5-pipe-name">${esc(title(item))}</div>
       ${facts.length ? `<div class="m5-pipe-facts">${esc(facts.join(' · '))}</div>` : ''}
     </li>`;
   };
