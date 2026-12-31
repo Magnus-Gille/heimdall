@@ -972,6 +972,24 @@ app.get('/api/code-health', async (request, reply) => {
   reply.header('Cache-Control', 'private, no-store').send(publicView);
 });
 
+app.get('/api/pqc', async (request, reply) => {
+  const snap = getServiceSnapshot(db, 'pqc-audit');
+  if (!snap) {
+    return reply.header('Cache-Control', 'private, no-store').send({
+      status: 'pending',
+      checked_at: null,
+      summary: { green: 0, yellow: 0, red: 0 },
+      changes: [],
+      findings: [],
+    });
+  }
+  return reply.header('Cache-Control', 'private, no-store').send({
+    status: snap.status,
+    fetched_at: snap.fetchedAt,
+    ...(snap.descriptor || {}),
+  });
+});
+
 // ── M5 — "What We've Learned" page cards ───────────────────────────────────────────────────
 // These prefer LIVE calls to the M5 gateway (capability map, generated findings) over local
 // files; all degrade gracefully when the gateway is unreachable from Heimdall's host.
